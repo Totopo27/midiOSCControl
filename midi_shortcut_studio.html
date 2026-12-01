@@ -4,9 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MIDI Shortcut &amp; Mapping Studio - Prototipo</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
             --bg-canvas: #0c0f17;
@@ -768,6 +765,30 @@
             });
         }
 
+        const INPUT_TYPE_LABELS = {
+            cc: 'Midi Control Value (CC)',
+            note: 'Note On & Off',
+            pitchbend: 'Pitch Bend',
+            osc: 'OSC Datagram'
+        };
+
+        function resolveInputTypeKey(rule) {
+            if (rule.inputTypeKey && INPUT_TYPE_LABELS[rule.inputTypeKey]) return rule.inputTypeKey;
+            const t = String(rule.inputType || '').toLowerCase();
+            if (t.includes('cc') || t.includes('control')) return 'cc';
+            if (t.includes('pitch')) return 'pitchbend';
+            if (t.includes('osc')) return 'osc';
+            return 'note';
+        }
+
+        function formatTriggerLabel(cond, val) {
+            const v = val ?? 127;
+            if (cond === 'above') return `Above value: ${v}`;
+            if (cond === 'below') return `Below value: ${v}`;
+            if (cond === 'toggle') return 'Toggle';
+            return v === 127 ? 'Press' : `Exact value: ${v}`;
+        }
+
         // SELECCIÓN Y ACTUALIZACIÓN DEL INSPECTOR DE DETALLES
         function selectRule(id) {
             selectedId = id;
@@ -776,11 +797,11 @@
 
             // Poblamos el panel inspector
             fieldEnabled.checked = rule.enabled;
-            fieldInputType.value = rule.inputType.includes('CC') ? 'cc' : 'note';
+            fieldInputType.value = resolveInputTypeKey(rule);
             fieldChannel.value = rule.channel;
             fieldNote.value = rule.note;
             fieldTriggerCond.value = rule.triggerCond || 'exact';
-            fieldTriggerVal.value = rule.triggerVal || 127;
+            fieldTriggerVal.value = rule.triggerVal ?? 127;
             displayShortcut.textContent = rule.shortcut;
             fieldDelay.value = rule.delay;
             fieldMidiOut.checked = rule.midiOut || false;
@@ -795,14 +816,20 @@
             if (!rule) return;
 
             rule.enabled = fieldEnabled.checked;
-            rule.inputType = fieldInputType.value === 'cc' ? 'Midi Control Value (CC)' : 'Note On & Off';
-            rule.channel = parseInt(fieldChannel.value) || 1;
-            rule.note = parseInt(fieldNote.value) || 0;
+            const typeKey = INPUT_TYPE_LABELS[fieldInputType.value] ? fieldInputType.value : 'note';
+            rule.inputTypeKey = typeKey;
+            rule.inputType = INPUT_TYPE_LABELS[typeKey];
+            const parsedCh = parseInt(fieldChannel.value, 10);
+            rule.channel = Number.isFinite(parsedCh) ? parsedCh : 1;
+            const parsedNote = parseInt(fieldNote.value, 10);
+            rule.note = Number.isFinite(parsedNote) ? parsedNote : 0;
             rule.triggerCond = fieldTriggerCond.value;
-            rule.triggerVal = parseInt(fieldTriggerVal.value) || 0;
-            rule.trigger = rule.triggerCond === 'above' ? `Above value: ${rule.triggerVal}` : 'Press';
+            const parsedTrigVal = parseInt(fieldTriggerVal.value, 10);
+            rule.triggerVal = Number.isFinite(parsedTrigVal) ? parsedTrigVal : 0;
+            rule.trigger = formatTriggerLabel(rule.triggerCond, rule.triggerVal);
             rule.shortcut = displayShortcut.textContent;
-            rule.delay = parseInt(fieldDelay.value) || 0;
+            const parsedDelay = parseInt(fieldDelay.value, 10);
+            rule.delay = Number.isFinite(parsedDelay) ? parsedDelay : 0;
             rule.midiOut = fieldMidiOut.checked;
             rule.description = fieldDescription.value;
 
@@ -838,13 +865,33 @@
 
         // SIMULACIÓN DE SHORTCUT LEARN (Captura teclas reales del usuario al clickear)
         let isLearningShortcut = false;
+        let activeShortcutHandler = null;
+        function stopShortcutLearn() {
+            if (activeShortcutHandler) {
+                window.removeEventListener('keydown', activeShortcutHandler);
+                activeShortcutHandler = null;
+            }
+            btnLearnShortcut.classList.remove('listening');
+            btnLearnShortcut.textContent = "LEARN";
+            isLearningShortcut = false;
+        }
         btnLearnShortcut.addEventListener('click', () => {
+            if (isLearningShortcut) {
+                stopShortcutLearn();
+                return;
+            }
+            stopShortcutLearn();
             isLearningShortcut = true;
             btnLearnShortcut.classList.add('listening');
             btnLearnShortcut.textContent = "PRESIONA TECLA...";
 
-            const handleKeyDown = (e) => {
+            activeShortcutHandler = (e) => {
                 e.preventDefault();
+                e.stopImmediatePropagation();
+                if (e.key === 'Escape') {
+                    stopShortcutLearn();
+                    return;
+                }
                 const modifiers = [];
                 if (e.metaKey || e.ctrlKey) modifiers.push('ctrl');
                 if (e.altKey) modifiers.push('alt');
@@ -858,14 +905,11 @@
                 const finalCombo = modifiers.length > 0 ? `${modifiers.join(' + ')} + ${key}` : key;
                 displayShortcut.textContent = finalCombo;
 
-                window.removeEventListener('keydown', handleKeyDown);
-                btnLearnShortcut.classList.remove('listening');
-                btnLearnShortcut.textContent = "LEARN";
-                isLearningShortcut = false;
+                stopShortcutLearn();
                 syncInspectorToRule();
             };
 
-            window.addEventListener('keydown', handleKeyDown);
+            window.addEventListener('keydown', activeShortcutHandler);
         });
 
         // INIT
@@ -884,26 +928,47 @@
 
         // --- ENLACE WEBSOCKET CON EL SERVIDOR DE TELEMETRÍA Y CONTROL (PORT 8081) ---
         let ws = null;
+        let wsReconnectTimer = null;
         let wsConnected = false;
         let isLearningMidi = false;
 
         function connectWebSocket() {
+            if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+                return;
+            }
+
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const host = window.location.hostname || 'localhost';
-            const wsUrl = `${protocol}//${host}:8081`;
+            const rawHost = window.location.hostname;
+            const isTauriOrigin = rawHost === 'tauri.localhost' || rawHost.endsWith('.localhost') || window.location.protocol === 'tauri:';
+            const host = (!rawHost || isTauriOrigin) ? '127.0.0.1' : rawHost;
+            const urlToken = new URLSearchParams(window.location.search).get('token');
+            const wsQuery = urlToken ? `?token=${encodeURIComponent(urlToken)}` : '';
+            const wsUrl = `${protocol}//${host}:8081${wsQuery}`;
 
-            ws = new WebSocket(wsUrl);
+            try {
+                ws = new WebSocket(wsUrl);
+            } catch (_) {
+                wsConnected = false;
+                deviceStatusTag.textContent = "DESCONECTADO // REINTENTANDO";
+                deviceStatusTag.style.color = "var(--accent-amber)";
+                deviceStatusTag.style.borderColor = "rgba(245, 158, 11, 0.4)";
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = setTimeout(connectWebSocket, 2000);
+                return;
+            }
 
-            ws.onopen = () => {
+            const socket = ws;
+
+            socket.onopen = () => {
                 wsConnected = true;
                 deviceStatusTag.textContent = "ENLAZADO // WS 8081";
                 deviceStatusTag.style.color = "var(--accent-green)";
                 deviceStatusTag.style.borderColor = "rgba(16, 185, 129, 0.4)";
                 // Solicitar inventario inicial de dispositivos al conectar
-                ws.send(JSON.stringify({ type: 'get_devices' }));
+                socket.send(JSON.stringify({ type: 'get_devices' }));
             };
 
-            ws.onmessage = (event) => {
+            socket.onmessage = (event) => {
                 try {
                     const msg = JSON.parse(event.data);
 
@@ -918,25 +983,30 @@
                         updateLearnButtonUI();
                     }
 
-                    // 3. CAPTURA DE EVENTO MIDI EN VIVO (TELEMETRÍA)
+                    // 3. CAPTURA DE EVENTO MIDI EN VIVO (TELEMETRÍA O MIDI LEARN CAPTURED)
                     if (msg.type === 'telemetry' && msg.data) {
-                        handleLiveMidiEvent(msg.data);
+                        if (msg.data.type === 'midi_learn_captured' && msg.data.binding) {
+                            applyMidiLearnBinding(msg.data.binding);
+                        } else {
+                            handleLiveMidiEvent(msg.data);
+                        }
                     }
                 } catch (e) {
                     console.error("Error al procesar mensaje WebSocket:", e);
                 }
             };
 
-            ws.onclose = () => {
+            socket.onclose = () => {
                 wsConnected = false;
                 deviceStatusTag.textContent = "DESCONECTADO // REINTENTANDO";
                 deviceStatusTag.style.color = "var(--accent-amber)";
                 deviceStatusTag.style.borderColor = "rgba(245, 158, 11, 0.4)";
-                setTimeout(connectWebSocket, 2000);
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = setTimeout(connectWebSocket, 2000);
             };
 
-            ws.onerror = () => {
-                ws.close();
+            socket.onerror = () => {
+                try { socket.close(); } catch (_) {}
             };
         }
 
@@ -956,12 +1026,12 @@
                 });
             });
 
-            // Añadir proxy virtual si está activo
-            if (inv.virtualProxy && inv.virtualProxy.active) {
+            // Añadir proxy virtual si está inicializado y activo
+            if (inv.virtualProxy && inv.virtualProxy.mode && inv.virtualProxy.mode !== 'closed' && inv.virtualProxy.mode !== 'uninitialized') {
                 hardwareDevices.push({
                     id: 'virtual_proxy',
-                    name: inv.virtualProxy.portName || "Hexgrid Virtual Proxy",
-                    port: "Bus Virtual de Retorno",
+                    name: inv.virtualProxy.inPortName || inv.virtualProxy.portName || "midiControl Virtual IN",
+                    port: `Bus Virtual (${inv.virtualProxy.mode})`,
                     type: 'virtual'
                 });
             }
@@ -1051,12 +1121,26 @@
         });
 
         // --- MANEJO DE EVENTOS MIDI REALES (AUTO-POBLACIÓN DE MIDI LEARN) ---
+        function applyMidiLearnBinding(binding) {
+            if (!binding) return;
+            fieldChannel.value = binding.channel !== undefined ? binding.channel : 1;
+            fieldNote.value = binding.index !== undefined ? binding.index : 0;
+            fieldInputType.value = binding.type === 'cc' ? 'cc' : 'note';
+            isLearningMidi = false;
+            updateLearnButtonUI();
+            syncInspectorToRule();
+        }
+
         function handleLiveMidiEvent(midi) {
+            if (!midi || midi.protocol === 'osc' || midi.protocol === 'system') return;
+
             // Si el botón MIDI LEARN está activo, capturamos el evento real entrante
             if (isLearningMidi) {
-                const detectedCh = (midi.channel !== undefined ? midi.channel + 1 : 1);
-                const detectedVal = midi.note !== undefined ? midi.note : (midi.cc || 0);
-                const isCC = midi.event === 'controlchange' || midi.type === 'cc';
+                const isCC = midi.event === 'cc' || midi.event === 'controlchange' || midi.type === 'cc';
+                const detectedCh = midi.channel !== undefined ? midi.channel : 1;
+                const detectedVal = isCC
+                    ? (midi.controller ?? midi.note ?? 0)
+                    : (midi.note ?? 0);
 
                 fieldChannel.value = detectedCh;
                 fieldNote.value = detectedVal;
@@ -1064,7 +1148,7 @@
 
                 // Desactivar MIDI LEARN una vez capturado
                 isLearningMidi = false;
-                if (wsConnected) {
+                if (wsConnected && ws && ws.readyState === WebSocket.OPEN) {
                     ws.send(JSON.stringify({ type: 'set_midi_learn', enabled: false }));
                 }
                 updateLearnButtonUI();

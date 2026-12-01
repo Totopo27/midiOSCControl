@@ -3,13 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>MIDI & OSC Control Center - Mapping & Monitor</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <title>MIDI & OSC Control Console</title>
     <style>
         /* ==========================================================================
-           COLOR SYSTEM & TOKENS (Unificado con midiosc_monitor.html - Tactical Deep Carbon)
+           COLOR SYSTEM & TOKENS (Inspirado en The Lobby Overwatch + Live Mission Control)
            ========================================================================== */
         :root {
             /* MODO OSCURO (Default - Tactical Deep Carbon) */
@@ -46,9 +43,6 @@
 
             --grid-line: rgba(255, 255, 255, 0.018);
             --shadow-panel: 0 8px 24px rgba(0, 0, 0, 0.45);
-
-            --font-ui: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-            --font-mono: 'JetBrains Mono', 'Geist Mono', monospace;
         }
 
         /* MODO CLARO (Daylight Lab / High Precision Slate) */
@@ -92,18 +86,18 @@
             box-sizing: border-box;
             margin: 0;
             padding: 0;
-            user-select: none;
             transition: background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s ease, color 0.18s ease;
         }
 
         body {
-            font-family: var(--font-ui);
             background-color: var(--bg-canvas);
             color: var(--text-primary);
-            height: 100vh;
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+            min-height: 100vh;
+            padding: 24px;
             display: flex;
             flex-direction: column;
-            overflow: hidden;
+            gap: 16px;
             background-image: 
                 linear-gradient(var(--grid-line) 1px, transparent 1px),
                 linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
@@ -112,61 +106,68 @@
 
         /* --- STAGE HEADER & MISSION CONTROLS --- */
         header {
-            height: 56px;
-            background: var(--bg-surface);
-            border-bottom: 1px solid var(--border-hairline);
             display: flex;
-            align-items: center;
             justify-content: space-between;
-            padding: 0 20px;
-            gap: 16px;
+            align-items: center;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: 8px;
+            padding: 14px 20px;
             box-shadow: var(--shadow-panel);
-            z-index: 20;
         }
 
-        .header-title-group {
+        .brand-block {
             display: flex;
             align-items: center;
-            gap: 14px;
-        }
-
-        .brand-badge {
-            display: flex;
-            align-items: center;
-            gap: 8px;
+            gap: 12px;
         }
 
         .console-title {
-            font-size: 1.05rem;
+            font-size: 1.15rem;
             font-weight: 700;
             letter-spacing: 0.08em;
             color: var(--text-primary);
-            font-family: var(--font-mono);
+            font-family: 'JetBrains Mono', 'Geist Mono', monospace;
             text-transform: uppercase;
         }
 
-        .badge-sub {
-            font-family: var(--font-mono);
-            font-size: 0.65rem;
-            font-weight: 700;
-            color: var(--accent-cyan);
-            background: rgba(6, 182, 212, 0.12);
-            border: 1px solid rgba(6, 182, 212, 0.35);
-            padding: 2px 6px;
-            border-radius: 4px;
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .theme-switch-btn {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-secondary);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            font-weight: 600;
+            padding: 6px 12px;
+            border-radius: 6px;
+            cursor: pointer;
             letter-spacing: 0.08em;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .theme-switch-btn:hover {
+            border-color: var(--border-hover);
+            color: var(--text-primary);
         }
 
         .pilot-lamp {
             display: flex;
             align-items: center;
             gap: 8px;
-            font-size: 0.72rem;
-            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            font-family: 'JetBrains Mono', monospace;
             font-weight: 600;
             color: var(--text-secondary);
             background: var(--bg-panel);
-            padding: 5px 12px;
+            padding: 6px 14px;
             border-radius: 6px;
             border: 1px solid var(--border-hairline);
         }
@@ -185,1332 +186,2286 @@
             50% { opacity: 1; filter: drop-shadow(0 0 6px var(--led-green)); }
         }
 
-        .nav-tabs {
-            display: flex;
-            background: var(--bg-panel);
-            padding: 3px;
-            border-radius: 6px;
+        /* --- ROUTING & DEVICE SELECTORS DECK --- */
+        .routing-deck {
+            background: var(--bg-surface);
             border: 1px solid var(--border-hairline);
-            gap: 4px;
+            border-radius: 8px;
+            padding: 14px 20px;
+            display: grid;
+            grid-template-columns: 1fr 1fr auto auto;
+            gap: 16px;
+            align-items: center;
+            box-shadow: var(--shadow-panel);
         }
 
-        .nav-tab {
-            padding: 6px 14px;
+        .select-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .select-label {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--text-muted);
+            font-weight: 600;
+        }
+
+        .select-custom {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-primary);
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.8rem;
+            outline: none;
+            cursor: pointer;
+        }
+
+        .select-custom:focus {
+            border-color: var(--accent-cyan);
+        }
+
+        .midi-inputs-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            flex: 1.2;
+            min-width: 280px;
+        }
+
+        .midi-inputs-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .midi-inputs-switches {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            align-items: center;
+        }
+
+        .midi-in-toggle {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-muted);
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-family: 'JetBrains Mono', monospace;
             font-size: 0.75rem;
             font-weight: 600;
-            border-radius: 4px;
             cursor: pointer;
-            color: var(--text-muted);
-            border: 1px solid transparent;
-            background: transparent;
-            font-family: var(--font-mono);
-            letter-spacing: 0.06em;
-            transition: all 0.15s ease;
+            letter-spacing: 0.04em;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            transition: all 0.15s ease-in-out;
+            user-select: none;
         }
 
-        .nav-tab:hover {
+        .midi-in-toggle:hover {
+            border-color: var(--border-hover);
+            color: var(--text-secondary);
+        }
+
+        .midi-in-toggle.active {
+            background: rgba(6, 182, 212, 0.14);
+            border-color: var(--accent-cyan);
+            color: var(--accent-cyan);
+            box-shadow: 0 0 10px var(--accent-cyan-glow);
+        }
+
+        .midi-in-toggle .toggle-led {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--text-muted);
+            transition: all 0.15s ease-in-out;
+            display: inline-block;
+        }
+
+        .midi-in-toggle.active .toggle-led {
+            background: var(--accent-cyan);
+            box-shadow: 0 0 6px var(--accent-cyan);
+        }
+
+        .midi-in-toggle.toggle-none {
+            border-style: dashed;
+        }
+
+        .midi-in-toggle.toggle-none.active {
+            background: rgba(239, 68, 68, 0.12);
+            border-color: #ef4444;
+            color: #ef4444;
+            box-shadow: 0 0 10px rgba(239, 68, 68, 0.25);
+        }
+
+        .midi-in-toggle.toggle-none.active .toggle-led {
+            background: #ef4444;
+            box-shadow: 0 0 6px #ef4444;
+        }
+
+        .mode-toggle-group {
+            display: flex;
+            gap: 6px;
+            align-items: flex-end;
+        }
+
+        .btn-toggle {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-muted);
+            padding: 8px 14px;
+            border-radius: 6px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.75rem;
+            font-weight: 600;
+            cursor: pointer;
+            letter-spacing: 0.06em;
+        }
+
+        .btn-toggle:hover {
+            border-color: var(--border-hover);
+            color: var(--text-secondary);
+        }
+
+        .btn-toggle.active {
+            background: rgba(6, 182, 212, 0.12);
+            border-color: var(--accent-cyan);
+            color: var(--accent-cyan);
+            box-shadow: 0 0 10px var(--accent-cyan-glow);
+        }
+
+        /* --- DASHBOARD TELEMETRY METERS --- */
+        .telemetry-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 14px;
+        }
+
+        .meter-card {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: 8px;
+            padding: 14px 18px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            position: relative;
+            overflow: hidden;
+            box-shadow: var(--shadow-panel);
+        }
+
+        .meter-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .meter-title {
+            font-size: 0.7rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--text-muted);
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .meter-value {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 2rem;
+            font-weight: 700;
             color: var(--text-primary);
+            letter-spacing: -0.03em;
+            margin: 8px 0 4px 0;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .meter-unit {
+            font-size: 0.85rem;
+            font-weight: 500;
+            color: var(--text-muted);
+            margin-left: 4px;
+        }
+
+        .meter-subtext {
+            font-size: 0.72rem;
+            color: var(--text-dim);
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        /* --- MULTI-PROJECT ACTIVE SESSIONS CARDS --- */
+        .sessions-panel {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: 8px;
+            padding: 14px 18px;
+            box-shadow: var(--shadow-panel);
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .sessions-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .sessions-title {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--text-muted);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .sessions-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 12px;
+        }
+
+        .session-card {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            border-radius: 6px;
+            padding: 12px 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            transition: border-color 0.15s ease;
+        }
+
+        .session-card:hover {
             border-color: var(--border-hover);
         }
 
-        .nav-tab.active {
-            background: rgba(6, 182, 212, 0.14);
+        .session-card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .session-name {
+            font-family: 'JetBrains Mono', monospace;
+            font-weight: 700;
+            font-size: 0.85rem;
             color: var(--accent-cyan);
-            border-color: var(--accent-cyan);
-            box-shadow: 0 0 10px var(--accent-cyan-glow);
         }
 
-        /* Selector Central del Dispositivo Activo */
-        .device-selector-wrap {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .device-pill {
-            background: var(--bg-panel);
-            color: var(--text-primary);
-            font-family: var(--font-mono);
-            font-weight: 600;
-            font-size: 0.78rem;
-            padding: 6px 14px;
-            border-radius: 6px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
+        .session-panic-btn {
+            background: rgba(220, 38, 38, 0.12);
+            border: 1px solid rgba(220, 38, 38, 0.4);
+            color: var(--led-red);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.65rem;
+            font-weight: 700;
+            padding: 4px 8px;
+            border-radius: 4px;
             cursor: pointer;
+        }
+
+        .session-panic-btn:hover {
+            background: var(--led-red);
+            color: #fff;
+        }
+
+        .session-details {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            color: var(--text-secondary);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .session-badge {
+            display: inline-block;
+            background: rgba(6, 182, 212, 0.12);
+            color: var(--accent-cyan);
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 0.68rem;
+            font-weight: 600;
+        }
+
+        /* --- DEVICE / SCOPE FILTER SWITCHES --- */
+        .scope-filter-bar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 14px;
+            background: var(--bg-panel);
+            border-bottom: 1px solid var(--border-hairline);
+            overflow-x: auto;
+        }
+
+        .scope-label {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.68rem;
+            font-weight: 700;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            white-space: nowrap;
+        }
+
+        .scope-pill {
+            background: transparent;
             border: 1px solid var(--border-hairline);
-            box-shadow: var(--shadow-panel);
+            color: var(--text-secondary);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.7rem;
+            font-weight: 600;
+            padding: 3px 10px;
+            border-radius: 12px;
+            cursor: pointer;
+            white-space: nowrap;
             transition: all 0.15s ease;
         }
 
-        .device-pill:hover {
-            border-color: var(--accent-cyan);
-            box-shadow: 0 0 10px var(--accent-cyan-glow);
+        .scope-pill:hover {
+            border-color: var(--border-hover);
             color: var(--text-primary);
         }
 
-        .header-actions {
+        .scope-pill.active {
+            background: rgba(6, 182, 212, 0.15);
+            border-color: var(--accent-cyan);
+            color: var(--accent-cyan);
+            box-shadow: 0 0 8px var(--accent-cyan-glow);
+        }
+
+        /* --- 16-CHANNEL MIDI LED BUS --- */
+        .channel-bus-panel {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: 8px;
+            padding: 12px 18px;
             display: flex;
             align-items: center;
-            gap: 10px;
+            justify-content: space-between;
+            gap: 16px;
+            box-shadow: var(--shadow-panel);
+        }
+
+        .bus-label {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--text-muted);
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .channels-grid {
+            display: grid;
+            grid-template-columns: repeat(16, 1fr);
+            gap: 6px;
+            width: 100%;
+        }
+
+        .ch-box {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            border-radius: 4px;
+            padding: 6px 0;
+            text-align: center;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.7rem;
+            color: var(--text-dim);
+            font-weight: 600;
+        }
+
+        .ch-box.active {
+            background: rgba(6, 182, 212, 0.16);
+            border-color: var(--accent-cyan);
+            color: var(--accent-cyan);
+            box-shadow: 0 0 8px var(--accent-cyan-glow);
+        }
+
+        /* --- TOOLBAR & EMERGENCY ACTIONS --- */
+        .controls-toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .action-group {
+            display: flex;
+            gap: 8px;
+        }
+
+        .btn {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-secondary);
+            padding: 8px 16px;
+            border-radius: 6px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.78rem;
+            font-weight: 600;
+            cursor: pointer;
+            letter-spacing: 0.04em;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .btn:hover {
+            background: var(--bg-panel-hover);
+            border-color: var(--border-hover);
+            color: var(--text-primary);
         }
 
         .btn-panic {
             background: var(--panic-red-bg);
             border: 1px solid var(--panic-red-border);
-            color: #ffffff;
-            font-family: var(--font-mono);
+            color: #ffffff !important;
             font-weight: 700;
-            font-size: 0.72rem;
-            padding: 6px 14px;
-            border-radius: 6px;
-            cursor: pointer;
-            box-shadow: 0 0 10px var(--panic-shadow);
             letter-spacing: 0.08em;
-            transition: all 0.15s ease;
+            box-shadow: 0 4px 14px var(--panic-shadow);
         }
 
         .btn-panic:hover {
             background: var(--panic-red-hover);
-            box-shadow: 0 0 14px var(--panic-shadow);
+            transform: translateY(-1px);
         }
 
-        .theme-switch-btn {
-            background: var(--bg-panel);
-            border: 1px solid var(--border-hairline);
-            color: var(--text-secondary);
-            font-family: var(--font-mono);
+        .indicator-stream {
+            font-family: 'JetBrains Mono', monospace;
             font-size: 0.72rem;
-            font-weight: 600;
-            padding: 6px 12px;
-            border-radius: 6px;
-            cursor: pointer;
-            letter-spacing: 0.08em;
+            color: var(--text-dim);
             display: flex;
             align-items: center;
             gap: 6px;
         }
 
-        .theme-switch-btn:hover {
-            border-color: var(--border-hover);
-            color: var(--text-primary);
-        }
-
-        /* --- MAIN WORKSPACE CONTAINER --- */
-        .main-workspace {
-            flex: 1;
-            display: flex;
-            overflow: hidden;
-        }
-
-        /* Left Master Panel: Mapping Matrix */
-        .master-panel {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            border-right: 1px solid var(--border-hairline);
-            background-color: var(--bg-surface);
-            overflow: hidden;
-        }
-
-        .table-viewport {
-            flex: 1;
-            overflow-y: auto;
-            position: relative;
-        }
-
-        table.matrix-table {
-            width: 100%;
-            border-collapse: collapse;
-            text-align: left;
-            font-size: 0.8rem;
-        }
-
-        table.matrix-table thead {
-            position: sticky;
-            top: 0;
-            z-index: 10;
-            background-color: var(--bg-table-header);
-            border-bottom: 1px solid var(--border-hairline);
-        }
-
-        table.matrix-table th {
-            padding: 8px 12px;
-            font-family: var(--font-mono);
-            font-size: 0.68rem;
-            text-transform: uppercase;
-            letter-spacing: 0.08em;
-            color: var(--text-muted);
-            font-weight: 600;
-            white-space: nowrap;
-        }
-
-        table.matrix-table td {
-            padding: 8px 12px;
-            border-bottom: 1px solid var(--border-hairline);
-            font-family: var(--font-mono);
-            font-size: 0.78rem;
-            color: var(--text-primary);
-            white-space: nowrap;
-        }
-
-        table.matrix-table tbody tr {
-            cursor: pointer;
-            transition: background 0.12s ease;
-        }
-
-        table.matrix-table tbody tr:hover {
-            background-color: var(--bg-panel-hover);
-        }
-
-        table.matrix-table tbody tr.selected {
-            background-color: rgba(6, 182, 212, 0.12) !important;
-            border-left: 3px solid var(--accent-cyan);
-            color: var(--text-primary);
-        }
-
-        /* Indicador de actividad en vivo (Led dot) */
-        .activity-dot {
-            width: 8px;
-            height: 8px;
+        .pulse-mini {
+            width: 6px;
+            height: 6px;
             border-radius: 50%;
-            display: inline-block;
-            background-color: var(--text-dim);
-            transition: background-color 0.15s, box-shadow 0.15s;
+            background: var(--accent-cyan);
+            box-shadow: 0 0 6px var(--accent-cyan);
         }
 
-        .activity-dot.active-cc {
-            background-color: var(--accent-cyan);
-            box-shadow: 0 0 8px var(--accent-cyan-glow);
-        }
-
-        .activity-dot.active-note {
-            background-color: var(--led-green);
-            box-shadow: 0 0 8px var(--led-green-glow);
-        }
-
-        /* Matrix Bottom Controls (+ Add Rule) */
-        .master-toolbar {
-            height: 44px;
-            background-color: var(--bg-surface);
-            border-top: 1px solid var(--border-hairline);
+        /* --- MONITOR VIEW TABS --- */
+        .view-tabs-bar {
             display: flex;
-            align-items: center;
-            padding: 0 14px;
-            gap: 8px;
+            gap: 6px;
+            border-bottom: 1px solid var(--border-hairline);
+            padding-bottom: 6px;
         }
 
-        .btn-icon {
-            width: 28px;
-            height: 28px;
-            background-color: var(--bg-panel);
-            border: 1px solid var(--border-hairline);
-            color: var(--text-secondary);
-            border-radius: 4px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-family: var(--font-mono);
-            font-size: 1rem;
-            cursor: pointer;
-            transition: all 0.15s ease;
-        }
-
-        .btn-icon:hover {
-            border-color: var(--accent-cyan);
-            color: var(--accent-cyan);
-            box-shadow: 0 0 6px var(--accent-cyan-glow);
-        }
-
-        /* Right Detail Inspector */
-        .inspector-panel {
-            width: 340px;
-            background-color: var(--bg-surface);
-            border-left: 1px solid var(--border-hairline);
-            display: flex;
-            flex-direction: column;
-            overflow-y: auto;
-            padding: 16px;
-            gap: 16px;
-        }
-
-        .inspector-section {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-
-        .inspector-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-        }
-
-        .inspector-label {
-            font-family: var(--font-mono);
-            font-size: 0.72rem;
+        .tab-btn {
+            background: transparent;
+            border: 1px solid transparent;
+            color: var(--text-muted);
+            padding: 8px 16px;
+            border-radius: 6px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.78rem;
             font-weight: 600;
-            text-transform: uppercase;
+            cursor: pointer;
             letter-spacing: 0.06em;
-            color: var(--text-muted);
-            min-width: 90px;
         }
 
-        .inspector-input, select.inspector-select {
-            flex: 1;
-            background-color: var(--bg-panel);
-            border: 1px solid var(--border-hairline);
-            border-radius: 6px;
-            padding: 7px 10px;
-            font-size: 0.78rem;
+        .tab-btn:hover {
             color: var(--text-primary);
-            font-family: var(--font-mono);
-            outline: none;
-            text-align: right;
-            transition: border-color 0.15s ease;
+            background: var(--bg-panel);
         }
 
-        select.inspector-select {
-            text-align: left;
-            cursor: pointer;
-        }
-
-        .inspector-input:focus, select.inspector-select:focus {
-            border-color: var(--accent-cyan);
-            box-shadow: 0 0 8px var(--accent-cyan-glow);
-        }
-
-        /* Toggle switch */
-        .switch {
-            position: relative;
-            display: inline-block;
-            width: 36px;
-            height: 20px;
-        }
-
-        .switch input {
-            opacity: 0;
-            width: 0;
-            height: 0;
-        }
-
-        .slider {
-            position: absolute;
-            cursor: pointer;
-            top: 0; left: 0; right: 0; bottom: 0;
-            background-color: var(--bg-panel);
-            border: 1px solid var(--border-hairline);
-            transition: .2s;
-            border-radius: 20px;
-        }
-
-        .slider:before {
-            position: absolute;
-            content: "";
-            height: 12px;
-            width: 12px;
-            left: 3px;
-            bottom: 3px;
-            background-color: var(--text-secondary);
-            transition: .2s;
-            border-radius: 50%;
-        }
-
-        input:checked + .slider {
-            background-color: var(--accent-cyan);
-            border-color: var(--accent-cyan);
-            box-shadow: 0 0 8px var(--accent-cyan-glow);
-        }
-
-        input:checked + .slider:before {
-            transform: translateX(16px);
-            background-color: #ffffff;
-        }
-
-        /* Botón Learn */
-        .btn-learn {
-            width: 100%;
-            background-color: var(--bg-panel);
-            color: var(--text-secondary);
-            border: 1px solid var(--border-hairline);
-            border-radius: 6px;
-            padding: 8px 12px;
-            font-family: var(--font-mono);
-            font-weight: 700;
-            font-size: 0.78rem;
-            letter-spacing: 0.08em;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            transition: all 0.15s ease;
-        }
-
-        .btn-learn:hover {
-            border-color: var(--border-hover);
-            color: var(--text-primary);
-        }
-
-        .btn-learn.listening {
-            background-color: rgba(245, 158, 11, 0.15);
-            color: var(--led-amber);
-            border-color: var(--led-amber);
-            box-shadow: 0 0 12px rgba(245, 158, 11, 0.35);
-            animation: pulse-learn 1.2s infinite;
-        }
-
-        @keyframes pulse-learn {
-            0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.5); }
-            70% { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0); }
-            100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
-        }
-
-        /* Curva Gráfica Interactiva */
-        .curve-preview-box {
-            background-color: var(--bg-panel);
-            border: 1px solid var(--border-hairline);
-            border-radius: 6px;
-            height: 100px;
-            position: relative;
-            overflow: hidden;
-        }
-
-        .curve-svg {
-            width: 100%;
-            height: 100%;
-        }
-
-        /* Bottom Activity Bar (Slots / Bus visual) */
-        footer.bus-footer {
-            height: 40px;
-            background-color: var(--bg-surface);
-            border-top: 1px solid var(--border-hairline);
-            display: flex;
-            align-items: center;
-            padding: 0 16px;
-            gap: 12px;
-            font-size: 0.72rem;
-            box-shadow: var(--shadow-panel);
-        }
-
-        .bus-label {
-            font-family: var(--font-mono);
-            font-size: 0.7rem;
-            text-transform: uppercase;
-            letter-spacing: 0.08em;
-            font-weight: 700;
-            color: var(--text-muted);
-            white-space: nowrap;
-        }
-
-        .slots-strip {
-            display: flex;
-            gap: 4px;
-            overflow-x: auto;
-            flex: 1;
-            padding-bottom: 2px;
-        }
-
-        .slot-pill {
-            min-width: 24px;
-            height: 22px;
-            background-color: var(--bg-panel);
-            border: 1px solid var(--border-hairline);
-            color: var(--text-dim);
-            border-radius: 4px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 0.68rem;
-            font-family: var(--font-mono);
-            font-weight: 600;
-            transition: all 0.15s ease;
-        }
-
-        .slot-pill.mapped {
-            background-color: rgba(6, 182, 212, 0.15);
-            border-color: var(--accent-cyan);
+        .tab-btn.active {
+            background: var(--bg-surface);
+            border-color: var(--border-hairline);
             color: var(--accent-cyan);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
         }
 
-        .slot-pill.active {
-            background-color: var(--led-green);
-            color: #ffffff;
-            box-shadow: 0 0 8px var(--led-green-glow);
-        }
-
-        /* Shift Engine & Pad Matrix Overlay View */
-        .view-content {
-            display: none;
-            flex: 1;
-            overflow: hidden;
-        }
-
-        .view-content.active {
+        /* --- MAPPING MATRIX & DETAIL INSPECTOR (ESTILO MIDISHORTCUT STUDIO) --- */
+        .mapping-workspace {
             display: flex;
-        }
-
-        .shift-engine-workspace {
+            gap: 14px;
             flex: 1;
-            display: flex;
-            flex-direction: column;
-            background-color: var(--bg-canvas);
-            overflow-y: auto;
-            padding: 16px;
-            gap: 16px;
+            min-height: 520px;
         }
 
-        .shift-control-bar {
-            background-color: var(--bg-surface);
+        .mapping-workspace.hidden {
+            display: none !important;
+        }
+
+        .matrix-table-wrap {
+            flex: 1;
+            background: var(--bg-surface);
             border: 1px solid var(--border-hairline);
             border-radius: 8px;
-            padding: 12px 18px;
             display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 16px;
+            flex-direction: column;
+            overflow: hidden;
             box-shadow: var(--shadow-panel);
         }
 
-        .control-group {
+        .matrix-toolbar {
+            padding: 8px 14px;
+            background: var(--bg-table-header);
+            border-top: 1px solid var(--border-hairline);
             display: flex;
             align-items: center;
+            justify-content: space-between;
             gap: 8px;
         }
 
-        .control-label {
-            font-family: var(--font-mono);
-            font-size: 0.72rem;
-            color: var(--text-muted);
-            text-transform: uppercase;
-            font-weight: 700;
-            letter-spacing: 0.08em;
-        }
-
-        .status-pill {
-            background-color: var(--bg-panel);
+        .btn-mini {
+            background: var(--bg-panel);
             border: 1px solid var(--border-hairline);
-            border-radius: 6px;
+            color: var(--text-primary);
             padding: 5px 12px;
-            font-family: var(--font-mono);
-            font-size: 0.78rem;
-            font-weight: 700;
-            color: var(--led-amber);
-        }
-
-        .layer-badge {
-            display: flex;
-            border-radius: 6px;
-            overflow: hidden;
-            border: 1px solid var(--border-hairline);
-        }
-
-        .layer-option {
-            padding: 6px 14px;
-            font-family: var(--font-mono);
-            font-size: 0.72rem;
-            font-weight: 700;
+            border-radius: 5px;
+            font-size: 0.75rem;
             cursor: pointer;
-            background-color: var(--bg-panel);
-            color: var(--text-muted);
-            border: none;
-            letter-spacing: 0.06em;
+            font-weight: 600;
+            font-family: 'JetBrains Mono', monospace;
             transition: all 0.15s ease;
         }
-
-        .layer-option.selected-base {
-            background-color: rgba(6, 182, 212, 0.2);
+        .btn-mini:hover {
+            border-color: var(--accent-cyan);
             color: var(--accent-cyan);
         }
 
-        .layer-option.selected-shift {
-            background-color: rgba(245, 158, 11, 0.2);
-            color: var(--led-amber);
-        }
-
-        .matrix-container {
-            background-color: var(--bg-surface);
+        /* Inspector Lateral MidiShortcut */
+        .inspector-card {
+            width: 350px;
+            background: var(--bg-surface);
             border: 1px solid var(--border-hairline);
             border-radius: 8px;
             padding: 18px;
             display: flex;
             flex-direction: column;
+            gap: 12px;
+            box-shadow: var(--shadow-panel);
+            overflow-y: auto;
+        }
+
+        .inspector-row {
+            display: flex;
+            justify-content: space-between;
             align-items: center;
+            gap: 10px;
+            font-size: 0.78rem;
+        }
+
+        .inspector-row label {
+            color: var(--text-muted);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            min-width: 90px;
+        }
+
+        .inspector-row input, .inspector-row select {
+            flex: 1;
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-primary);
+            padding: 6px 10px;
+            border-radius: 5px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.76rem;
+            outline: none;
+            transition: border-color 0.15s ease;
+        }
+        .inspector-row input:focus, .inspector-row select:focus {
+            border-color: var(--accent-cyan);
+        }
+
+        /* Switches & Badges */
+        .switch-mini {
+            position: relative;
+            display: inline-block;
+            width: 34px;
+            height: 18px;
+        }
+        .switch-mini input { opacity: 0; width: 0; height: 0; }
+        .slider-mini {
+            position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
+            background-color: var(--text-dim); transition: .2s; border-radius: 18px;
+        }
+        .slider-mini:before {
+            position: absolute; content: ""; height: 12px; width: 12px; left: 3px; bottom: 3px;
+            background-color: white; transition: .2s; border-radius: 50%;
+        }
+        .switch-mini input:checked + .slider-mini { background-color: var(--accent-cyan); }
+        .switch-mini input:checked + .slider-mini:before { transform: translateX(16px); }
+
+        .btn-learn-cta {
+            width: 100%;
+            background: var(--bg-panel);
+            border: 1px solid var(--border-hairline);
+            color: var(--text-primary);
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-family: 'JetBrains Mono', monospace;
+            font-weight: 700;
+            font-size: 0.75rem;
+            letter-spacing: 0.06em;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            transition: all 0.15s ease;
+            text-transform: uppercase;
+        }
+        .btn-learn-cta:hover {
+            border-color: var(--accent-cyan);
+            color: var(--accent-cyan);
+        }
+        .btn-learn-cta.active-learning {
+            background: var(--led-amber);
+            color: #141b2b;
+            border-color: var(--led-amber);
+            animation: pulse-learn-btn 1.2s infinite;
+        }
+        @keyframes pulse-learn-btn {
+            0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4); }
+            70% { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+        }
+
+        .shortcut-display-box {
+            background: var(--bg-canvas);
+            border: 1px solid var(--border-hairline);
+            border-radius: 5px;
+            padding: 6px 10px;
+            color: var(--accent-cyan);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.78rem;
+            text-align: center;
+            letter-spacing: 0.05em;
+            font-weight: 600;
+        }
+
+        /* --- MONITORS WORKSPACE & DATA TABLES --- */
+        .monitors-workspace {
+            display: flex;
             gap: 14px;
+            flex: 1;
+            min-height: 440px;
+        }
+
+        .stream-container {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-hairline);
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            overflow: hidden;
             box-shadow: var(--shadow-panel);
         }
 
-        .pad-grid {
-            display: grid;
-            grid-template-columns: repeat(8, minmax(58px, 72px));
-            gap: 8px;
-            width: fit-content;
+        .stream-container.hidden {
+            display: none !important;
         }
 
-        .pad {
-            aspect-ratio: 1 / 1;
-            background-color: var(--bg-panel);
-            border: 1px solid var(--border-hairline);
-            border-radius: 6px;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            padding: 8px 6px;
-            font-family: var(--font-mono);
-            font-size: 0.72rem;
-            color: var(--text-secondary);
-            cursor: pointer;
-            transition: all 0.15s ease;
-            user-select: none;
-        }
-
-        .pad:hover {
-            border-color: var(--border-hover);
-            transform: translateY(-1px);
-        }
-
-        .pad.is-shift-trigger {
-            border-color: var(--led-amber);
-            box-shadow: 0 0 12px rgba(245, 158, 11, 0.35);
-            background: linear-gradient(135deg, var(--bg-panel) 0%, rgba(245, 158, 11, 0.18) 100%);
-        }
-
-        .pad.is-shift-trigger .pad-role {
-            color: var(--led-amber);
-            font-weight: 700;
-        }
-
-        .pad.active-on {
-            border-color: var(--led-green);
-            box-shadow: 0 0 10px var(--led-green-glow);
-            background: rgba(16, 185, 129, 0.15);
-            color: #ffffff;
-        }
-
-        .pad-note {
-            font-family: var(--font-mono);
-            font-size: 0.82rem;
-            font-weight: 700;
-            color: var(--text-primary);
-        }
-
-        .pad-chnl {
-            font-size: 0.65rem;
-            color: var(--text-dim);
-        }
-
-        .pad-role {
-            font-size: 0.65rem;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            align-self: flex-end;
-        }
-
-        .matrix-footer {
+        .stream-header {
+            padding: 10px 16px;
+            border-bottom: 1px solid var(--border-hairline);
+            background: var(--bg-table-header);
             display: flex;
             justify-content: space-between;
             align-items: center;
-            border-top: 1px solid var(--border-hairline);
-            padding-top: 14px;
+        }
+
+        .stream-header-title {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            font-weight: 600;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+        }
+
+        .table-viewport {
+            overflow-y: auto;
+            max-height: 440px;
+        }
+
+        table {
             width: 100%;
+            border-collapse: collapse;
+            text-align: left;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.8rem;
+        }
+
+        th {
+            background: var(--bg-table-header);
+            color: var(--text-muted);
+            padding: 8px 14px;
+            font-weight: 600;
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            border-bottom: 1px solid var(--border-hairline);
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+
+        td {
+            padding: 8px 14px;
+            border-bottom: 1px solid var(--border-hairline);
+            color: var(--text-primary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        tr:nth-child(even) {
+            background: var(--bg-table-zebra);
+        }
+
+        tr.row-flash {
+            background: rgba(6, 182, 212, 0.14) !important;
+            animation: decay 0.35s ease-out forwards;
+        }
+
+        @keyframes decay {
+            from { background: rgba(6, 182, 212, 0.22); }
+            to { background: transparent; }
+        }
+
+        /* --- RESPONSIVE DECK --- */
+        @media (max-width: 900px) {
+            .telemetry-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+            .routing-deck {
+                grid-template-columns: 1fr;
+            }
+            .channel-bus-panel {
+                flex-direction: column;
+                align-items: flex-start;
+            }
+            .channels-grid {
+                grid-template-columns: repeat(8, 1fr);
+            }
+            .monitors-workspace {
+                flex-direction: column;
+            }
         }
     </style>
 </head>
 <body>
 
-    <!-- Header Superior Estilo Tactical Mission Control -->
+    <!-- STAGE HEADER -->
     <header>
-        <div class="header-title-group">
-            <div class="brand-badge">
-                <span class="console-title">midiOSCControl</span>
-                <span class="badge-sub">STUDIO</span>
-            </div>
-            <div class="pilot-lamp">
-                <span class="led-dot" id="socket-led"></span>
-                <span id="connection-status">● CONECTADO</span>
-            </div>
-            <div class="nav-tabs">
-                <button class="nav-tab active" onclick="switchMainTab('mapping')">Mapping Matrix</button>
-                <button class="nav-tab" onclick="switchMainTab('shift-engine')">Shift Engine (Pads)</button>
-                <button class="nav-tab" onclick="switchMainTab('live-monitor')">Live Monitor</button>
-            </div>
+        <div class="brand-block">
+            <h1 class="console-title">MIDI &amp; OSC CONSOLE</h1>
         </div>
-
-        <!-- Selector Central del Dispositivo Activo -->
-        <div class="device-selector-wrap">
-            <div class="device-pill" id="device-pill" title="Click para cambiar interfaz física">
-                <span style="width: 6px; height: 6px; border-radius: 50%; background: var(--accent-cyan); box-shadow: 0 0 6px var(--accent-cyan-glow);"></span>
-                <span id="active-device-name">USB2.0-MIDI</span>
-                <span style="font-size: 0.65rem; color: var(--text-dim); margin-left: 4px;">▼</span>
-            </div>
-        </div>
-
         <div class="header-actions">
-            <button class="btn-panic" onclick="triggerPanic()" title="Enviar All Notes Off a todos los canales">PANIC</button>
             <button class="theme-switch-btn" id="btn-theme-toggle" title="Alternar entre modo oscuro y modo claro">
                 <span id="theme-icon">[◐]</span>
                 <span id="theme-label">TEMA: OSCURO</span>
             </button>
+            <div class="pilot-lamp" id="socket-lamp">
+                <span class="led-dot" id="socket-led"></span>
+                <span id="socket-status">[ CONECTANDO... ]</span>
+            </div>
         </div>
     </header>
 
-    <!-- Workspace Master-Detail: Tab Mapping Matrix -->
-    <div class="main-workspace view-content active" id="view-mapping">
-        
-        <!-- Panel Izquierdo: Tabla Matriz de Mapeo -->
-        <div class="master-panel">
+    <!-- DEVICE & ROUTING DECK -->
+    <section class="routing-deck">
+        <div class="midi-inputs-panel">
+            <div class="midi-inputs-header">
+                <label class="select-label" for="select-midi-in">ENTRADAS MIDI (MIDI IN) — MULTI-DISPOSITIVO:</label>
+                <span id="inputs-status-tag" class="select-label" style="color: var(--accent-cyan); font-weight: 700;">0 ACTIVAS</span>
+            </div>
+            <div class="midi-inputs-switches" id="midi-in-switches">
+                <!-- Generado dinámicamente con DOM seguro -->
+            </div>
+            <select class="select-custom" id="select-midi-in" style="display: none;">
+                <option value="none">-- Sin entrada seleccionada --</option>
+            </select>
+        </div>
+
+        <div class="select-group">
+            <label class="select-label" for="select-midi-out">DISPOSITIVO DE SALIDA (MIDI OUT):</label>
+            <select class="select-custom" id="select-midi-out">
+                <option value="none">-- Sin salida seleccionada --</option>
+            </select>
+        </div>
+
+        <div class="select-group">
+            <label class="select-label">MODO DE DISPATCH:</label>
+            <div class="mode-toggle-group">
+                <button class="btn-toggle active" id="toggle-midi">MIDI</button>
+                <button class="btn-toggle active" id="toggle-osc">OSC</button>
+            </div>
+        </div>
+
+        <div class="select-group" style="align-self: flex-end;">
+            <button class="btn" id="btn-refresh-devices" title="Volver a escanear puertos USB y MIDI">REFRESCAR PUERTOS</button>
+        </div>
+    </section>
+
+    <!-- METERS TELEMETRY DECK -->
+    <section class="telemetry-grid">
+        <div class="meter-card">
+            <div class="meter-header">
+                <span class="meter-title">Total Eventos</span>
+            </div>
+            <div class="meter-value" id="val-total">0</div>
+            <div class="meter-subtext">Stream continuo Ingesta/Egesta</div>
+        </div>
+
+        <div class="meter-card">
+            <div class="meter-header">
+                <span class="meter-title">Notas Activas</span>
+            </div>
+            <div class="meter-value" id="val-active">0</div>
+            <div class="meter-subtext">Polifonía actual en memoria</div>
+        </div>
+
+        <div class="meter-card">
+            <div class="meter-header">
+                <span class="meter-title">Ruta Hardware</span>
+            </div>
+            <div class="meter-value" style="font-size: 1.35rem; line-height: 2.1rem; color: var(--accent-cyan);" id="val-target">DESCONECTADO</div>
+            <div class="meter-subtext">Bifurcación OSC: UDP 57120</div>
+        </div>
+    </section>
+
+    <!-- 16-CHANNEL MIDI ACTIVITY BUS -->
+    <div class="channel-bus-panel">
+        <span class="bus-label">BUS CANALES (1-16):</span>
+        <div class="channels-grid" id="channels-container">
+            <!-- 16 Canales generados dinámicamente -->
+        </div>
+    </div>
+
+    <!-- MULTI-PROJECT CONCURRENT SESSIONS -->
+    <section class="sessions-panel" id="panel-sessions">
+        <div class="sessions-header">
+            <span class="sessions-title">
+                <span class="led-indicator" style="background: var(--accent-cyan); width: 8px; height: 8px; border-radius: 50%; display: inline-block;"></span>
+                PROYECTOS Y APLICACIONES CONECTADAS SIMULTÁNEAMENTE
+            </span>
+            <div style="display: flex; align-items: center; gap: 12px;">
+                <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: var(--text-dim);" id="sessions-counter">0 PROYECTOS REGISTRADOS</span>
+                <button class="btn btn-mini" id="btn-toggle-new-session" style="font-size: 0.7rem; padding: 4px 10px; background: rgba(6, 182, 212, 0.15); border: 1px solid var(--accent-cyan); color: var(--accent-cyan);">+ CONFIGURAR PROYECTO</button>
+            </div>
+        </div>
+
+        <!-- FORMULARIO DESPLEGABLE PARA AÑADIR / CONFIGURAR PROYECTO -->
+        <div id="new-session-form" style="display: none; background: var(--bg-canvas); border: 1px dashed var(--accent-cyan); border-radius: 6px; padding: 12px; gap: 12px; flex-direction: column;">
+            <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; font-weight: 700; color: var(--accent-cyan);">VINCULAR NUEVO PROYECTO O CLIENTE</div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px;">
+                <div class="select-group">
+                    <label class="select-label" for="input-session-label">NOMBRE DEL PROYECTO:</label>
+                    <input type="text" id="input-session-label" class="select-custom" placeholder="Ej: Teclados Wilson" value="Teclados Wilson" style="width: 100%;">
+                </div>
+                <div class="select-group">
+                    <label class="select-label" for="input-session-id">ID CLIENTE (UNÍVOCO):</label>
+                    <input type="text" id="input-session-id" class="select-custom" placeholder="wilson-keyboards" value="wilson-keyboards" style="width: 100%;">
+                </div>
+                <div class="select-group">
+                    <label class="select-label" for="select-session-channel">CANAL MIDI (1-16):</label>
+                    <select id="select-session-channel" class="select-custom" style="width: 100%;">
+                        <option value="1" selected>Canal 1</option>
+                        <option value="2">Canal 2</option>
+                        <option value="3">Canal 3</option>
+                        <option value="4">Canal 4</option>
+                        <option value="5">Canal 5</option>
+                        <option value="6">Canal 6</option>
+                        <option value="7">Canal 7</option>
+                        <option value="8">Canal 8</option>
+                        <option value="9">Canal 9</option>
+                        <option value="10">Canal 10</option>
+                        <option value="11">Canal 11</option>
+                        <option value="12">Canal 12</option>
+                        <option value="13">Canal 13</option>
+                        <option value="14">Canal 14</option>
+                        <option value="15">Canal 15</option>
+                        <option value="16">Canal 16</option>
+                    </select>
+                </div>
+                <div class="select-group">
+                    <label class="select-label" for="input-session-port">PUERTO OSC (UDP):</label>
+                    <input type="number" id="input-session-port" class="select-custom" placeholder="57120" value="57120" style="width: 100%;">
+                </div>
+                <div class="select-group">
+                    <label class="select-label" for="input-session-prefix">PREFIJO OSC:</label>
+                    <input type="text" id="input-session-prefix" class="select-custom" placeholder="/wilson" value="/wilson" style="width: 100%;">
+                </div>
+            </div>
+            <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
+                <button class="btn btn-mini" id="btn-cancel-session" style="padding: 4px 12px;">CANCELAR</button>
+                <button class="btn btn-mini" id="btn-save-session" style="padding: 4px 14px; background: var(--accent-cyan); color: #000; font-weight: 700;">GUARDAR Y ACTIVAR</button>
+            </div>
+        </div>
+
+        <div class="sessions-grid" id="sessions-cards-container">
+            <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: var(--text-dim); padding: 8px 0;">
+                Esperando conexión o registro de proyectos (ej. Teclados-Wilson, Diapasón-microtonal)...
+            </div>
+        </div>
+    </section>
+
+    <!-- ACTIONS & STREAM CONTROLS -->
+    <section class="controls-toolbar">
+        <div class="action-group">
+            <button class="btn btn-panic" id="btn-panic">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                PANIC (ALL NOTES OFF)
+            </button>
+            <button class="btn" id="btn-bypass" title="Desacopla el renderizado y streaming de telemetría para garantizar 0% de sobrecarga y latencia ultra baja en shows en vivo">
+                <span id="bypass-text">MODO BYPASS (OFF)</span>
+            </button>
+            <button class="btn" id="btn-pause">
+                <span id="pause-text">PAUSAR VISTA</span>
+            </button>
+            <button class="btn" id="btn-clear">LIMPIAR LOG</button>
+        </div>
+        <div class="indicator-stream">
+            <div class="pulse-mini"></div>
+            <span>FEED EN VIVO // WebSocket 8081</span>
+        </div>
+    </section>
+
+    <!-- MONITOR VIEW TABS -->
+    <nav class="view-tabs-bar">
+        <button class="tab-btn active" id="tab-midi">MIDI MONITOR</button>
+        <button class="tab-btn" id="tab-osc">OSC MONITOR</button>
+        <button class="tab-btn" id="tab-dual">VISTA DUAL (MIDI + OSC)</button>
+        <button class="tab-btn" id="tab-mapping">MAPPING MATRIX &amp; LEARN</button>
+    </nav>
+
+    <!-- MONITORS WORKSPACE -->
+    <main class="monitors-workspace">
+        <!-- MIDI MONITOR PANEL -->
+        <section class="stream-container" id="panel-midi">
+            <div class="stream-header">
+                <span class="stream-header-title">MIDI EVENT STREAM (HARDWARE / PROTOCOLO)</span>
+                <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: var(--text-dim);" id="feed-counter">0 ENTRADAS</span>
+            </div>
+
+            <!-- SWITCHES / FILTROS DE DISPOSITIVOS Y PROYECTOS -->
+            <div class="scope-filter-bar" id="midi-scope-bar">
+                <span class="scope-label">FILTRAR DISPOSITIVO:</span>
+                <div id="pills-container" style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button class="scope-pill active" data-scope="all" id="btn-scope-all">● TODOS LOS DISPOSITIVOS</button>
+                </div>
+            </div>
+
             <div class="table-viewport">
-                <table class="matrix-table">
+                <table>
                     <thead>
                         <tr>
-                            <th style="width: 40px;">Id</th>
-                            <th style="width: 40px; text-align: center;">Act</th>
-                            <th>Input Type</th>
-                            <th>Ch</th>
-                            <th>Note/CC</th>
-                            <th>Val In</th>
-                            <th>Destino</th>
-                            <th>Dirección/Path</th>
-                            <th>Modo</th>
-                            <th>Rango</th>
+                            <th style="width: 100px;">TIEMPO</th>
+                            <th style="width: 50px;">DIR</th>
+                            <th style="width: 200px;">MENSAJE</th>
+                            <th style="width: 50px;">CH</th>
+                            <th style="width: 70px;">VALOR</th>
+                            <th style="width: 80px;">HEX</th>
+                            <th>ORIGEN / PUERTO</th>
                         </tr>
                     </thead>
-                    <tbody id="matrix-tbody">
-                        <!-- Filas de ejemplo que reflejan el diseño -->
-                        <tr class="selected" onclick="selectRow(1)">
-                            <td>1</td>
-                            <td style="text-align: center;"><span class="activity-dot active-cc"></span></td>
-                            <td>Midi CC</td>
-                            <td>1</td>
-                            <td>0</td>
-                            <td>38</td>
-                            <td>OSC Out</td>
-                            <td>/layer/1/opacity</td>
-                            <td>Linear</td>
-                            <td>0 - 255</td>
-                        </tr>
-                        <tr onclick="selectRow(2)">
-                            <td>2</td>
-                            <td style="text-align: center;"><span class="activity-dot active-cc"></span></td>
-                            <td>Midi CC</td>
-                            <td>1</td>
-                            <td>1</td>
-                            <td>76</td>
-                            <td>OSC Out</td>
-                            <td>/layer/2/opacity</td>
-                            <td>Linear</td>
-                            <td>0 - 255</td>
-                        </tr>
-                        <tr onclick="selectRow(3)">
-                            <td>3</td>
-                            <td style="text-align: center;"><span class="activity-dot active-note"></span></td>
-                            <td>Note On</td>
-                            <td>1</td>
-                            <td>2</td>
-                            <td>121</td>
-                            <td>Midi Virt</td>
-                            <td>Ch 2 / Note 60</td>
-                            <td>Toggle</td>
-                            <td>0 - 127</td>
-                        </tr>
+                    <tbody id="events-tbody">
+                        <!-- Filas MIDI -->
                     </tbody>
                 </table>
             </div>
+        </section>
 
-            <!-- Toolbar inferior para agregar reglas -->
-            <div class="master-toolbar">
-                <button class="btn-icon" title="Agregar nueva regla" onclick="addNewRule()">+</button>
-                <button class="btn-icon" title="Eliminar regla seleccionada" onclick="deleteSelectedRule()">−</button>
-                <span style="font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); margin-left: 8px;">3 reglas configuradas</span>
+        <!-- OSC MONITOR PANEL -->
+        <section class="stream-container hidden" id="panel-osc">
+            <div class="stream-header">
+                <span class="stream-header-title">OSC NETWORK STREAM (PAQUETES UDP)</span>
+                <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: var(--text-dim);" id="osc-counter">0 PAQUETES</span>
+            </div>
+            <div class="table-viewport">
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width: 100px;">TIEMPO</th>
+                            <th style="width: 50px;">DIR</th>
+                            <th style="width: 160px;">ADDRESS PATH</th>
+                            <th style="width: 70px;">TYPES</th>
+                            <th style="width: 220px;">ARGUMENTOS (PAYLOAD)</th>
+                            <th style="width: 90px;">LATENCIA</th>
+                            <th>DESTINO UDP</th>
+                        </tr>
+                    </thead>
+                    <tbody id="osc-tbody">
+                        <!-- Filas OSC -->
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <!-- MAPPING MATRIX & DETAIL INSPECTOR (ESTILO MIDISHORTCUT STUDIO) -->
+    <section class="mapping-workspace hidden" id="panel-mapping">
+        <!-- Tabla Matriz de Mapeo Maestro -->
+        <div class="matrix-table-wrap">
+            <div class="stream-header" style="justify-content: space-between;">
+                <span class="stream-header-title">CONTROL MAPPING MATRIX (REGLAS ACTIVAS)</span>
+                <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: var(--accent-cyan);" id="mapping-counter">0 REGLAS</span>
+            </div>
+            <div class="table-viewport" style="flex: 1;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width: 45px;">Id</th>
+                            <th>Value</th>
+                            <th>Description</th>
+                            <th>Input Type</th>
+                            <th>Shortcut / Action</th>
+                            <th>Channel</th>
+                            <th>Note / CC</th>
+                            <th>Delay ms</th>
+                            <th>Trigger</th>
+                        </tr>
+                    </thead>
+                    <tbody id="matrix-rules-tbody">
+                        <!-- Generado dinámicamente -->
+                    </tbody>
+                </table>
+            </div>
+            <div class="matrix-toolbar">
+                <button class="btn-mini" id="btn-add-rule">+ NUEVA REGLA</button>
+                <button class="btn-mini" id="btn-del-rule" style="color: var(--led-red);">− ELIMINAR</button>
             </div>
         </div>
 
-        <!-- Panel Derecho: Inspector de Parámetros & MIDI LEARN -->
-        <div class="inspector-panel">
-            
-            <!-- Habilitar Regla -->
+        <!-- Inspector Lateral & MidiShortcut Inspector -->
+        <div class="inspector-card">
+            <div class="stream-header-title" style="color: var(--accent-cyan); border-bottom: 1px solid var(--border-hairline); padding-bottom: 8px;">
+                INSPECTOR DE REGLA
+            </div>
+
             <div class="inspector-row">
-                <span class="inspector-label" style="color: var(--text-primary); font-weight: 700;">Habilitado</span>
-                <label class="switch">
-                    <input type="checkbox" id="field-enabled" checked>
-                    <span class="slider"></span>
-                </label>
-            </div>
-
-            <!-- Sección Entrada MIDI & Learn -->
-            <div class="inspector-section">
-                <div class="inspector-row">
-                    <span class="inspector-label">Input Type</span>
-                    <select class="inspector-select" id="field-input-type">
-                        <option value="cc">Midi Control Value (CC)</option>
-                        <option value="note">Midi Note (On/Off)</option>
-                        <option value="pitchbend">Pitch Bend</option>
-                    </select>
-                </div>
-
-                <div style="margin-top: 4px;">
-                    <button class="btn-learn" id="btn-learn" onclick="toggleLearnMode()">
-                        <span>🔍</span>
-                        <span id="learn-text">MIDI LEARN</span>
-                    </button>
-                </div>
-
-                <div class="inspector-row">
-                    <span class="inspector-label">Channel</span>
-                    <input type="number" class="inspector-input" id="field-channel" value="1" min="1" max="16">
-                </div>
-
-                <div class="inspector-row">
-                    <span class="inspector-label">Note / CC</span>
-                    <input type="number" class="inspector-input" id="field-note-cc" value="2" min="0" max="127">
+                <label>Enabled</label>
+                <div style="display: flex; justify-content: flex-end; width: 100%;">
+                    <label class="switch-mini">
+                        <input type="checkbox" id="map-enabled" checked>
+                        <span class="slider-mini"></span>
+                    </label>
                 </div>
             </div>
 
-            <hr style="border: 0; border-top: 1px solid var(--border-hairline);">
+            <div class="inspector-row">
+                <label>Input Type</label>
+                <select id="map-input-type">
+                    <option value="cc">Midi Control Value (CC)</option>
+                    <option value="note">Note On &amp; Off</option>
+                    <option value="pitchbend">Pitch Bend</option>
+                    <option value="osc">OSC Trigger</option>
+                </select>
+            </div>
 
-            <!-- Sección Destino y Ruteo -->
-            <div class="inspector-section">
-                <div class="inspector-row">
-                    <span class="inspector-label">Target Protocol</span>
-                    <select class="inspector-select" id="field-target-protocol">
-                        <option value="osc">OSC (UDP)</option>
-                        <option value="midi-virtual">MIDI Virtual Loop</option>
-                        <option value="artnet">Art-Net (DMX)</option>
-                    </select>
-                </div>
+            <!-- Botón MIDI LEARN Enlazado a WebSocket -->
+            <button class="btn-learn-cta" id="btn-midi-learn">
+                <span>🔍</span>
+                <span id="learn-btn-label">MIDI LEARN (OFF)</span>
+            </button>
 
-                <div class="inspector-row">
-                    <span class="inspector-label">Address / Path</span>
-                    <input type="text" class="inspector-input" id="field-target-address" value="/layer/1/opacity" style="text-align: left;">
-                </div>
+            <div class="inspector-row">
+                <label>Channel</label>
+                <input type="number" id="map-channel" value="1" min="1" max="16">
+            </div>
 
-                <div class="inspector-row">
-                    <span class="inspector-label">Behavior</span>
-                    <select class="inspector-select" id="field-behavior">
-                        <option value="continuous">Continuous / Flash</option>
-                        <option value="toggle">Toggle On/Off</option>
-                        <option value="trigger">Trigger Pulse</option>
-                    </select>
+            <div class="inspector-row">
+                <label>Note / CC</label>
+                <input type="number" id="map-note-cc" value="118" min="0" max="127">
+            </div>
+
+            <div class="inspector-row">
+                <label>Trigger</label>
+                <select id="map-trigger-cond">
+                    <option value="above">Above value:</option>
+                    <option value="below">Below value:</option>
+                    <option value="exact">Exact value:</option>
+                    <option value="toggle">Toggle On/Off</option>
+                </select>
+            </div>
+
+            <div class="inspector-row">
+                <label>Trigger Val</label>
+                <input type="number" id="map-trigger-val" value="63" min="0" max="127">
+            </div>
+
+            <!-- Botón SHORTCUT LEARN (Captura teclas físicas del teclado) -->
+            <button class="btn-learn-cta" id="btn-shortcut-learn">
+                <span>⌨</span>
+                <span id="shortcut-btn-label">SHORTCUT LEARN</span>
+            </button>
+
+            <div class="inspector-row">
+                <label>Shortcut</label>
+                <div class="shortcut-display-box" id="map-shortcut-display" style="width: 100%;">command + [</div>
+            </div>
+
+            <div class="inspector-row">
+                <label>Delay ms</label>
+                <input type="number" id="map-delay" value="0" min="0" max="5000">
+            </div>
+
+            <div class="inspector-row">
+                <label>Midi Out</label>
+                <div style="display: flex; justify-content: flex-end; width: 100%;">
+                    <label class="switch-mini">
+                        <input type="checkbox" id="map-midi-out">
+                        <span class="slider-mini"></span>
+                    </label>
                 </div>
             </div>
 
-            <hr style="border: 0; border-top: 1px solid var(--border-hairline);">
-
-            <!-- Sección Curva y Rangos -->
-            <div class="inspector-section">
-                <div class="inspector-row">
-                    <span class="inspector-label">Value Low</span>
-                    <input type="number" class="inspector-input" id="field-val-low" value="0">
-                </div>
-
-                <div class="inspector-row">
-                    <span class="inspector-label">Value High</span>
-                    <input type="number" class="inspector-input" id="field-val-high" value="255">
-                </div>
-
-                <div class="inspector-row">
-                    <span class="inspector-label">Fader Curve</span>
-                    <select class="inspector-select" id="field-curve" onchange="updateCurvePreview()">
-                        <option value="linear">Linear</option>
-                        <option value="exp">Exponential</option>
-                        <option value="log">Logarithmic</option>
-                        <option value="scurve">S-Curve</option>
-                    </select>
-                </div>
-
-                <!-- Preview de la curva gráfica -->
-                <div class="curve-preview-box">
-                    <svg class="curve-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
-                        <line x1="0" y1="100" x2="100" y2="100" stroke="var(--border-hairline)" stroke-width="1"/>
-                        <line x1="0" y1="0" x2="0" y2="100" stroke="var(--border-hairline)" stroke-width="1"/>
-                        <path id="curve-path" d="M 0 100 L 100 0" fill="none" stroke="var(--accent-cyan)" stroke-width="2"/>
-                    </svg>
-                </div>
-            </div>
-
-        </div>
-
-    </div>
-
-    <!-- Workspace View: Tab Shift Engine & Pads Matrix -->
-    <div class="view-content" id="view-shift-engine">
-        <div class="shift-engine-workspace">
-            <!-- Barra de Control Shift Engine -->
-            <div class="shift-control-bar">
-                <div class="control-group">
-                    <span class="control-label">Shift Trigger</span>
-                    <div class="status-pill" id="displayShiftTrigger">E7 (Ch 1)</div>
-                </div>
-
-                <div class="control-group">
-                    <span class="control-label">Interaction Mode</span>
-                    <button class="nav-tab active" id="btnToggleMode" onclick="toggleShiftMode()">TOGGLE</button>
-                </div>
-
-                <div class="control-group">
-                    <span class="control-label">Active Layer</span>
-                    <div class="layer-badge">
-                        <button class="layer-option selected-base" id="layerBaseBtn" onclick="setShiftLayer(0)">CAPA 0 (BASE)</button>
-                        <button class="layer-option" id="layerShiftBtn" onclick="setShiftLayer(1)">CAPA 1 (SHIFT)</button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Matriz 8x8 de Pads -->
-            <div class="matrix-container">
-                <div class="pad-grid" id="padGrid"></div>
-            </div>
-
-            <!-- Footer con MIDI Learn y Presets -->
-            <div class="matrix-footer">
-                <button class="btn-learn" id="btnLearnShift" style="width: auto; padding: 6px 16px;" onclick="toggleShiftLearn()">
-                    <span id="learnDot" style="color: var(--led-amber);">●</span> <span id="learnShiftText">MIDI LEARN</span>
-                </button>
-
-                <div style="display: flex; gap: 8px;">
-                    <button class="nav-tab" style="border: 1px solid var(--border-hairline);" onclick="clearPadStates()">LIMPIAR</button>
-                    <button class="nav-tab" style="border: 1px solid var(--border-hairline);" onclick="alert('Importar perfil JSON de mapeo')">IMPORTAR</button>
-                    <button class="nav-tab" style="border: 1px solid var(--border-hairline);" onclick="alert('Exportar perfil JSON de mapeo')">EXPORTAR</button>
-                </div>
+            <div class="inspector-row">
+                <label>Description</label>
+                <input type="text" id="map-description" value="Prev Item">
             </div>
         </div>
-    </div>
-
-    <!-- Workspace View: Live Monitor (Telemetría Conectada en Vivo) -->
-    <div class="view-content" id="view-live-monitor" style="flex: 1; display: none; flex-direction: column; padding: 16px; gap: 12px; overflow: hidden; background-color: var(--bg-canvas);">
-        <div style="display: flex; justify-content: space-between; align-items: center; background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: 8px; padding: 12px 18px; box-shadow: var(--shadow-panel);">
-            <div style="display: flex; gap: 24px; align-items: center;">
-                <div>
-                    <span style="font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600;">Total Eventos:</span>
-                    <span style="font-family: var(--font-mono); font-weight: 700; color: var(--accent-cyan); margin-left: 8px; font-size: 1.1rem;" id="live-total-count">0</span>
-                </div>
-                <div>
-                    <span style="font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600;">Notas Activas:</span>
-                    <span style="font-family: var(--font-mono); font-weight: 700; color: var(--led-green); margin-left: 8px; font-size: 1.1rem;" id="live-active-notes">0</span>
-                </div>
-            </div>
-            <div style="display: flex; gap: 8px;">
-                <button class="nav-tab" style="border: 1px solid var(--border-hairline);" id="btn-clear-telemetry" onclick="clearLiveTelemetry()">LIMPIAR LOG</button>
-            </div>
-        </div>
-
-        <div style="flex: 1; background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: 8px; overflow-y: auto; box-shadow: var(--shadow-panel);">
-            <table class="matrix-table" style="width: 100%;">
-                <thead>
-                    <tr>
-                        <th style="width: 90px;">Hora</th>
-                        <th style="width: 50px;">Dir</th>
-                        <th style="width: 130px;">Evento</th>
-                        <th style="width: 50px;">Ch</th>
-                        <th style="width: 70px;">Nota/CC</th>
-                        <th style="width: 60px;">Val</th>
-                        <th style="width: 110px;">Hex</th>
-                        <th>Destino / Origen</th>
-                    </tr>
-                </thead>
-                <tbody id="live-telemetry-tbody">
-                    <!-- Filas inyectadas vía WebSocket -->
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <!-- Bus Visual Inferior (Slots de canales activos) -->
-    <footer class="bus-footer">
-        <span class="bus-label">Virtual Output Bus:</span>
-        <div class="slots-strip" id="slots-strip">
-            <!-- 34 slots generados dinámicamente -->
-        </div>
-    </footer>
+    </section>
 
     <script>
-        // --- 1. GESTOR DE TEMA CLARO / OSCURO (CON PERSISTENCIA COMPARTIDA) ---
+        // --- 1. GESTOR DE TEMA CLARO / OSCURO (CON PERSISTENCIA) ---
         const themeToggleBtn = document.getElementById('btn-theme-toggle');
         const themeLabel = document.getElementById('theme-label');
         const themeIcon = document.getElementById('theme-icon');
 
         function applyTheme(theme) {
-            document.documentElement.setAttribute('data-theme', theme);
-            localStorage.setItem('midicontrol_theme', theme);
-            if (theme === 'light') {
-                if (themeLabel) themeLabel.textContent = 'TEMA: CLARO';
-                if (themeIcon) themeIcon.textContent = '[☼]';
+            const safeTheme = theme === 'light' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-theme', safeTheme);
+            try { localStorage.setItem('midicontrol_theme', safeTheme); } catch (_) {}
+            if (safeTheme === 'light') {
+                themeLabel.textContent = 'TEMA: CLARO';
+                themeIcon.textContent = '[☼]';
             } else {
-                if (themeLabel) themeLabel.textContent = 'TEMA: OSCURO';
-                if (themeIcon) themeIcon.textContent = '[◐]';
+                themeLabel.textContent = 'TEMA: OSCURO';
+                themeIcon.textContent = '[◐]';
             }
         }
 
-        const savedTheme = localStorage.getItem('midicontrol_theme') || 'dark';
+        let savedTheme = 'dark';
+        try { savedTheme = localStorage.getItem('midicontrol_theme') || 'dark'; } catch (_) {}
         applyTheme(savedTheme);
 
-        if (themeToggleBtn) {
-            themeToggleBtn.addEventListener('click', () => {
-                const currentTheme = document.documentElement.getAttribute('data-theme') || 'dark';
-                applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+        themeToggleBtn.addEventListener('click', () => {
+            const currentTheme = document.documentElement.getAttribute('data-theme');
+            applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+        });
+
+        // --- 2. INICIALIZAR CANALES MIDI ---
+        const chContainer = document.getElementById('channels-container');
+        for (let i = 1; i <= 16; i++) {
+            const chBox = document.createElement('div');
+            chBox.className = 'ch-box';
+            chBox.id = `ch-${i}`;
+            chBox.textContent = `CH${i}`;
+            chContainer.appendChild(chBox);
+        }
+
+        // --- 3. ESTADO Y VARIABLES DE TELEMETRÍA ---
+        let totalCount = 0;
+        let activeNotes = 0;
+        const activeNoteSet = new Set();
+        let isPaused = false;
+        let oscPacketCount = 0;
+        const channelTimers = {};
+
+        const valTotal = document.getElementById('val-total');
+        const valActive = document.getElementById('val-active');
+        const valTarget = document.getElementById('val-target');
+        const tbody = document.getElementById('events-tbody');
+        const oscTbody = document.getElementById('osc-tbody');
+        const feedCounter = document.getElementById('feed-counter');
+        const oscCounter = document.getElementById('osc-counter');
+        const socketLed = document.getElementById('socket-led');
+        const socketStatus = document.getElementById('socket-status');
+        const btnPause = document.getElementById('btn-pause');
+        const pauseText = document.getElementById('pause-text');
+        const btnBypass = document.getElementById('btn-bypass');
+        const bypassText = document.getElementById('bypass-text');
+        let isBypass = false;
+
+        const midiScopeBar = document.getElementById('midi-scope-bar');
+        const pillsContainer = document.getElementById('pills-container');
+        let activeMidiScope = 'all'; // 'all' o nombre del dispositivo/proyecto
+        let knownDevicesSet = new Set();
+
+        function renderScopePills() {
+            if (!pillsContainer) return;
+            pillsContainer.innerHTML = '';
+
+            // 1. Botón "Todos"
+            const allBtn = document.createElement('button');
+            allBtn.className = `scope-pill ${activeMidiScope === 'all' ? 'active' : ''}`;
+            allBtn.textContent = '● TODOS LOS DISPOSITIVOS';
+            allBtn.onclick = () => setMidiScope('all');
+            pillsContainer.appendChild(allBtn);
+
+            // 2. Botón por cada dispositivo físico o proyecto conocido
+            knownDevicesSet.forEach(devName => {
+                if (!devName || devName === 'none') return;
+                const pill = document.createElement('button');
+                pill.className = `scope-pill ${activeMidiScope === devName ? 'active' : ''}`;
+                pill.textContent = devName;
+                pill.onclick = () => setMidiScope(devName);
+                pillsContainer.appendChild(pill);
             });
         }
 
-        let isLearning = false;
-        let selectedRowId = 1;
+        function setMidiScope(scopeName) {
+            activeMidiScope = scopeName;
+            renderScopePills();
 
-        // Render slots de la barra inferior
-        const slotsStrip = document.getElementById('slots-strip');
-        for (let i = 1; i <= 34; i++) {
-            const pill = document.createElement('div');
-            pill.className = `slot-pill ${i <= 3 ? 'mapped' : ''}`;
-            pill.textContent = i;
-            slotsStrip.appendChild(pill);
-        }
-
-        // Selección de fila (Master -> Detail)
-        function selectRow(id) {
-            selectedRowId = id;
-            const rows = document.querySelectorAll('#matrix-tbody tr');
-            rows.forEach((r, idx) => {
-                if (idx + 1 === id) {
-                    r.classList.add('selected');
+            // Filtrar visualmente filas ya presentes en la tabla
+            const rows = tbody.querySelectorAll('tr');
+            rows.forEach(tr => {
+                const target = tr.getAttribute('data-device') || '';
+                if (activeMidiScope === 'all' || target === activeMidiScope) {
+                    tr.style.display = '';
                 } else {
-                    r.classList.remove('selected');
+                    tr.style.display = 'none';
                 }
             });
         }
 
-        // Toggle del modo MIDI Learn
-        function toggleLearnMode() {
-            isLearning = !isLearning;
-            const btn = document.getElementById('btn-learn');
-            const txt = document.getElementById('learn-text');
+        // Pestañas
+        const tabMidi = document.getElementById('tab-midi');
+        const tabOsc = document.getElementById('tab-osc');
+        const tabDual = document.getElementById('tab-dual');
+        const tabMapping = document.getElementById('tab-mapping');
+        const panelMidi = document.getElementById('panel-midi');
+        const panelOsc = document.getElementById('panel-osc');
+        const panelMapping = document.getElementById('panel-mapping');
 
-            if (isLearning) {
-                btn.classList.add('listening');
-                txt.textContent = 'ESCUCHANDO DISPOSITIVO...';
+        function setView(mode) {
+            tabMidi.classList.remove('active');
+            tabOsc.classList.remove('active');
+            tabDual.classList.remove('active');
+            tabMapping.classList.remove('active');
+
+            panelMidi.classList.add('hidden');
+            panelOsc.classList.add('hidden');
+            panelMapping.classList.add('hidden');
+
+            if (mode === 'midi') {
+                tabMidi.classList.add('active');
+                panelMidi.classList.remove('hidden');
+            } else if (mode === 'osc') {
+                tabOsc.classList.add('active');
+                panelOsc.classList.remove('hidden');
+            } else if (mode === 'dual') {
+                tabDual.classList.add('active');
+                panelMidi.classList.remove('hidden');
+                panelOsc.classList.remove('hidden');
+            } else if (mode === 'mapping') {
+                tabMapping.classList.add('active');
+                panelMapping.classList.remove('hidden');
+            }
+        }
+
+        tabMidi.addEventListener('click', () => setView('midi'));
+        tabOsc.addEventListener('click', () => setView('osc'));
+        tabDual.addEventListener('click', () => setView('dual'));
+        tabMapping.addEventListener('click', () => setView('mapping'));
+
+        // LÓGICA DE MIDI LEARN VINCULADA AL WEBSOCKET
+        let isLearningActive = false;
+        const btnMidiLearn = document.getElementById('btn-midi-learn');
+        const learnBtnLabel = document.getElementById('learn-btn-label');
+        const mapInputType = document.getElementById('map-input-type');
+        const mapChannel = document.getElementById('map-channel');
+        const mapNoteCc = document.getElementById('map-note-cc');
+
+        btnMidiLearn.addEventListener('click', () => {
+            isLearningActive = !isLearningActive;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                    type: 'set_midi_learn',
+                    enabled: isLearningActive,
+                    target: 'mapping_inspector'
+                }));
+            }
+            updateLearnButtonUI(isLearningActive);
+        });
+
+        function updateLearnButtonUI(active) {
+            isLearningActive = active;
+            if (active) {
+                btnMidiLearn.classList.add('active-learning');
+                learnBtnLabel.textContent = 'ESCUCHANDO SEÑAL...';
             } else {
-                btn.classList.remove('listening');
-                txt.textContent = 'MIDI LEARN';
+                btnMidiLearn.classList.remove('active-learning');
+                learnBtnLabel.textContent = 'MIDI LEARN (OFF)';
             }
         }
 
-        // Actualizar preview SVG de la curva
-        function updateCurvePreview() {
-            const curveType = document.getElementById('field-curve').value;
-            const path = document.getElementById('curve-path');
-            
-            if (curveType === 'linear') {
-                path.setAttribute('d', 'M 0 100 L 100 0');
-            } else if (curveType === 'exp') {
-                path.setAttribute('d', 'M 0 100 Q 75 90 100 0');
-            } else if (curveType === 'log') {
-                path.setAttribute('d', 'M 0 100 Q 25 10 100 0');
-            } else if (curveType === 'scurve') {
-                path.setAttribute('d', 'M 0 100 C 40 100 60 0 100 0');
+        // Curva Fader interactiva en Inspector
+        const mapCurve = document.getElementById('map-curve');
+        const svgCurveLine = document.getElementById('svg-curve-line');
+        if (mapCurve && svgCurveLine) {
+            mapCurve.addEventListener('change', () => {
+                const c = mapCurve.value;
+                if (c === 'linear') svgCurveLine.setAttribute('d', 'M 0 100 L 100 0');
+                else if (c === 'exp') svgCurveLine.setAttribute('d', 'M 0 100 Q 75 90 100 0');
+                else if (c === 'log') svgCurveLine.setAttribute('d', 'M 0 100 Q 25 10 100 0');
+                else if (c === 'scurve') svgCurveLine.setAttribute('d', 'M 0 100 C 40 100 60 0 100 0');
+            });
+        }
+
+        // Selectores de Dispositivos y Modos
+        const selectMidiIn = document.getElementById('select-midi-in');
+        const selectMidiOut = document.getElementById('select-midi-out');
+        const midiInSwitches = document.getElementById('midi-in-switches');
+        const inputsStatusTag = document.getElementById('inputs-status-tag');
+        const btnRefreshDevices = document.getElementById('btn-refresh-devices');
+        const toggleMidi = document.getElementById('toggle-midi');
+        const toggleOsc = document.getElementById('toggle-osc');
+
+        let isMidiEnabled = true;
+        let isOscEnabled = true;
+
+        toggleMidi.addEventListener('click', () => {
+            isMidiEnabled = !isMidiEnabled;
+            toggleMidi.classList.toggle('active', isMidiEnabled);
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                    type: 'set_routing',
+                    target: 'hardware',
+                    direction: 'out',
+                    allowed: isMidiEnabled
+                }));
+            }
+        });
+
+        toggleOsc.addEventListener('click', () => {
+            isOscEnabled = !isOscEnabled;
+            toggleOsc.classList.toggle('active', isOscEnabled);
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                    type: 'set_routing',
+                    target: 'osc',
+                    direction: 'out',
+                    allowed: isOscEnabled
+                }));
+            }
+        });
+
+        btnRefreshDevices.addEventListener('click', () => {
+            btnRefreshDevices.textContent = 'ESCANEANDO...';
+            btnRefreshDevices.disabled = true;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'get_devices' }));
+            }
+            fetch('/api/devices')
+                .then(res => res.json())
+                .then(data => {
+                    updateDeviceDropdowns(data);
+                })
+                .catch(() => {})
+                .finally(() => {
+                    setTimeout(() => {
+                        btnRefreshDevices.textContent = 'REFRESCAR PUERTOS';
+                        btnRefreshDevices.disabled = false;
+                    }, 500);
+                });
+        });
+
+        selectMidiIn.addEventListener('change', (e) => {
+            const val = e.target.value;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'set_midi_input', device: val }));
+            }
+        });
+
+        selectMidiOut.addEventListener('change', (e) => {
+            const val = e.target.value;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'set_midi_output', device: val }));
+            }
+        });
+
+        function updateDeviceDropdowns(inventory) {
+            if (!inventory) return;
+            const currentIn = inventory.activeInput || 'none';
+            const activeInputs = Array.isArray(inventory.activeInputs)
+                ? inventory.activeInputs
+                : (currentIn !== 'none' ? [currentIn] : []);
+
+            // Actualizar select oculto para compatibilidad
+            selectMidiIn.innerHTML = '<option value="none">-- Sin entrada (Desconectado) --</option>';
+            if (Array.isArray(inventory.inputs)) {
+                inventory.inputs.forEach(inp => {
+                    const opt = document.createElement('option');
+                    opt.value = inp.name;
+                    opt.textContent = `${inp.name} (${inp.manufacturer || 'General'})`;
+                    if (activeInputs.includes(inp.name)) opt.selected = true;
+                    selectMidiIn.appendChild(opt);
+                    knownDevicesSet.add(inp.name);
+                });
+            }
+
+            // Actualizar lista de switches multi-dispositivo con DOM API seguro
+            if (midiInSwitches) {
+                while (midiInSwitches.firstChild) {
+                    midiInSwitches.removeChild(midiInSwitches.firstChild);
+                }
+
+                // Botón NINGUNA (Desconectar todas)
+                const noneBtn = document.createElement('button');
+                noneBtn.type = 'button';
+                noneBtn.className = 'midi-in-toggle toggle-none' + (activeInputs.length === 0 ? ' active' : '');
+                noneBtn.title = 'Desconectar todas las entradas MIDI activas';
+
+                const noneLed = document.createElement('span');
+                noneLed.className = 'toggle-led';
+                noneBtn.appendChild(noneLed);
+
+                const noneText = document.createTextNode('NINGUNA (OFF)');
+                noneBtn.appendChild(noneText);
+
+                noneBtn.onclick = () => {
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({ type: 'set_midi_input', device: 'none' }));
+                    }
+                };
+                midiInSwitches.appendChild(noneBtn);
+
+                // Switch individual por cada puerto de entrada disponible
+                if (Array.isArray(inventory.inputs) && inventory.inputs.length > 0) {
+                    inventory.inputs.forEach(inp => {
+                        const isActive = activeInputs.includes(inp.name);
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'midi-in-toggle' + (isActive ? ' active' : '');
+                        btn.title = `Alternar entrada: ${inp.name} (${inp.manufacturer || 'General'})`;
+
+                        const led = document.createElement('span');
+                        led.className = 'toggle-led';
+                        btn.appendChild(led);
+
+                        const labelSpan = document.createElement('span');
+                        labelSpan.textContent = inp.name;
+                        btn.appendChild(labelSpan);
+
+                        btn.onclick = () => {
+                            if (ws && ws.readyState === WebSocket.OPEN) {
+                                ws.send(JSON.stringify({
+                                    type: 'toggle_midi_input',
+                                    device: inp.name,
+                                    enabled: !isActive
+                                }));
+                            }
+                        };
+
+                        midiInSwitches.appendChild(btn);
+                        knownDevicesSet.add(inp.name);
+                    });
+                } else {
+                    const emptyMsg = document.createElement('span');
+                    emptyMsg.style.fontSize = '0.75rem';
+                    emptyMsg.style.color = 'var(--text-muted)';
+                    emptyMsg.textContent = '(Sin puertos IN detectados)';
+                    midiInSwitches.appendChild(emptyMsg);
+                }
+            }
+
+            if (inputsStatusTag) {
+                if (activeInputs.length === 0) {
+                    inputsStatusTag.textContent = '0 ACTIVAS (OFF)';
+                    inputsStatusTag.style.color = 'var(--text-muted)';
+                } else if (activeInputs.length === 1) {
+                    inputsStatusTag.textContent = '1 ACTIVA';
+                    inputsStatusTag.style.color = 'var(--accent-cyan)';
+                } else {
+                    inputsStatusTag.textContent = `${activeInputs.length} ACTIVAS SIMULTÁNEAS`;
+                    inputsStatusTag.style.color = 'var(--led-green)';
+                }
+            }
+
+            const currentOut = inventory.activeOutput || 'none';
+            selectMidiOut.innerHTML = '<option value="none">-- Sin salida (Desconectado) --</option>';
+            if (Array.isArray(inventory.outputs)) {
+                inventory.outputs.forEach(out => {
+                    const opt = document.createElement('option');
+                    opt.value = out.name;
+                    opt.textContent = `${out.name} (${out.manufacturer || 'General'})`;
+                    if (out.name === currentOut) opt.selected = true;
+                    selectMidiOut.appendChild(opt);
+                    knownDevicesSet.add(out.name);
+                });
+            }
+
+            renderScopePills();
+
+            if (inventory.activeOutput) {
+                valTarget.textContent = inventory.activeOutput;
+            } else {
+                valTarget.textContent = 'DESCONECTADO';
             }
         }
 
-        // --- ENLACE WEBSOCKET Y TELEMETRÍA EN VIVO ---
+        function triggerChannelLed(chNumber) {
+            const el = document.getElementById(`ch-${chNumber}`);
+            if (!el) return;
+            el.classList.add('active');
+            if (channelTimers[chNumber]) clearTimeout(channelTimers[chNumber]);
+            channelTimers[chNumber] = setTimeout(() => {
+                el.classList.remove('active');
+            }, 300);
+        }
+
+        // --- 4. WEBSOCKET DE TELEMETRÍA Y CONTROL ---
         let ws = null;
-        let wsConnected = false;
-        let totalEventsCount = 0;
-        let activeNotesCount = 0;
+        let wsReconnectTimer = null;
+        const rawHost = window.location.hostname;
+        const isTauriOrigin = rawHost === 'tauri.localhost' || rawHost.endsWith('.localhost') || window.location.protocol === 'tauri:';
+        const wsHost = (!rawHost || isTauriOrigin) ? '127.0.0.1' : rawHost;
+        const urlToken = new URLSearchParams(window.location.search).get('token');
+        const wsQuery = urlToken ? `?token=${encodeURIComponent(urlToken)}` : '';
+        const apiBase = isTauriOrigin ? `http://${wsHost}:3000` : '';
 
-        const liveTotalCount = document.getElementById('live-total-count');
-        const liveActiveNotes = document.getElementById('live-active-notes');
-        const liveTelemetryTbody = document.getElementById('live-telemetry-tbody');
-        const activeDeviceName = document.getElementById('active-device-name');
-        const connectionStatus = document.getElementById('connection-status');
-        const socketLed = document.getElementById('socket-led');
+        function updateSessionsUI(sessions) {
+            const container = document.getElementById('sessions-cards-container');
+            const counter = document.getElementById('sessions-counter');
+            if (!container || !counter) return;
 
-        function connectWebSocket() {
-            const host = window.location.hostname || '127.0.0.1';
-            const wsUrl = `ws://${host}:8081`;
+            const list = Array.isArray(sessions) ? sessions : [];
+            counter.textContent = `${list.length} PROYECTO${list.length === 1 ? '' : 'S'} REGISTRADO${list.length === 1 ? '' : 'S'}`;
 
-            ws = new WebSocket(wsUrl);
+            while (container.firstChild) {
+                container.removeChild(container.firstChild);
+            }
+
+            if (list.length === 0) {
+                const emptyMsg = document.createElement('div');
+                emptyMsg.style.fontFamily = "'JetBrains Mono', monospace";
+                emptyMsg.style.fontSize = '0.75rem';
+                emptyMsg.style.color = 'var(--text-dim)';
+                emptyMsg.style.padding = '8px 0';
+                emptyMsg.textContent = 'Esperando conexión o registro de proyectos (ej. Teclados-Wilson, Diapasón-microtonal)...';
+                container.appendChild(emptyMsg);
+                return;
+            }
+
+            list.forEach(sess => {
+                const sessionLabel = sess.label || sess.clientId;
+                knownDevicesSet.add(sessionLabel);
+
+                const card = document.createElement('div');
+                card.className = 'session-card';
+
+                const cardHeader = document.createElement('div');
+                cardHeader.className = 'session-card-header';
+
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'session-name';
+                nameSpan.textContent = sess.label || sess.clientId;
+
+                const panicBtn = document.createElement('button');
+                panicBtn.className = 'session-panic-btn';
+                panicBtn.textContent = 'PANIC';
+                panicBtn.title = `Silenciar únicamente ${sess.label || sess.clientId}`;
+                panicBtn.onclick = () => {
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({ type: 'panic', clientId: sess.clientId }));
+                    }
+                };
+
+                cardHeader.appendChild(nameSpan);
+                cardHeader.appendChild(panicBtn);
+
+                const details = document.createElement('div');
+                details.className = 'session-details';
+
+                const chDiv = document.createElement('div');
+                chDiv.textContent = `MIDI CANAL: `;
+                const chBadge = document.createElement('span');
+                chBadge.className = 'session-badge';
+                chBadge.textContent = `CH ${sess.midiChannel}`;
+                chDiv.appendChild(chBadge);
+
+                const oscDiv = document.createElement('div');
+                oscDiv.textContent = `OSC TARGET: `;
+                const oscBadge = document.createElement('span');
+                oscBadge.className = 'session-badge';
+                oscBadge.style.color = 'var(--accent-violet)';
+                oscBadge.style.background = 'rgba(124, 58, 237, 0.12)';
+                oscBadge.textContent = `${sess.oscHost}:${sess.oscPort}${sess.oscPrefix || ''}`;
+                oscDiv.appendChild(oscBadge);
+
+                const notesDiv = document.createElement('div');
+                notesDiv.textContent = `NOTAS ACTIVAS: ${sess.activeNotesCount || 0}`;
+
+                details.appendChild(chDiv);
+                details.appendChild(oscDiv);
+                details.appendChild(notesDiv);
+
+                card.appendChild(cardHeader);
+                card.appendChild(details);
+                container.appendChild(card);
+            });
+
+            renderScopePills();
+        }
+
+        function initWebSocket() {
+            if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+                return;
+            }
+
+            try {
+                ws = new WebSocket(`ws://${wsHost}:8081${wsQuery}`);
+            } catch (_) {
+                socketStatus.textContent = '[ REINTENTANDO... ]';
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = setTimeout(initWebSocket, 2000);
+                return;
+            }
 
             ws.onopen = () => {
-                wsConnected = true;
-                if (connectionStatus) {
-                    connectionStatus.textContent = '● ENLAZADO WS 8081';
-                    connectionStatus.style.color = 'var(--led-green)';
-                }
-                if (socketLed) {
-                    socketLed.style.backgroundColor = 'var(--led-green)';
-                }
+                socketLed.style.backgroundColor = 'var(--led-green)';
+                socketLed.style.boxShadow = '0 0 10px var(--led-green-glow)';
+                socketStatus.textContent = '[ ENLAZADO ]';
                 ws.send(JSON.stringify({ type: 'get_devices' }));
+                ws.send(JSON.stringify({ type: 'get_sessions' }));
             };
 
             ws.onclose = () => {
-                wsConnected = false;
-                if (connectionStatus) {
-                    connectionStatus.textContent = '○ RECONECTANDO...';
-                    connectionStatus.style.color = 'var(--led-amber)';
-                }
-                if (socketLed) {
-                    socketLed.style.backgroundColor = 'var(--led-amber)';
-                }
-                setTimeout(connectWebSocket, 2000);
+                socketLed.style.backgroundColor = 'var(--led-red)';
+                socketLed.style.boxShadow = 'none';
+                socketStatus.textContent = '[ REINTENTANDO... ]';
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = setTimeout(initWebSocket, 2000);
             };
 
             ws.onerror = () => {
-                try { ws.close(); } catch(_) {}
+                socketLed.style.backgroundColor = 'var(--led-red)';
+                socketStatus.textContent = '[ ERROR SOCKET ]';
+                try { ws.close(); } catch(e) {}
             };
 
             ws.onmessage = (event) => {
                 try {
-                    const msg = JSON.parse(event.data);
-                    if (msg.type === 'device_inventory') {
-                        if (msg.activeOutput && activeDeviceName) {
-                            activeDeviceName.textContent = msg.activeOutput;
+                    const payload = JSON.parse(event.data);
+                    if (payload.type === 'telemetry') {
+                        if (payload.data && payload.data.type === 'midi_learn_captured') {
+                            handleMidiLearnCaptured(payload.data.binding);
+                        } else {
+                            handleTelemetry(payload.data);
                         }
-                    } else if (msg.type === 'telemetry' && msg.data) {
-                        handleTelemetryEvent(msg.data);
+                    } else if (payload.type === 'midi_learn_status') {
+                        updateLearnButtonUI(payload.active);
+                    } else if (payload.type === 'device_inventory') {
+                        updateDeviceDropdowns(payload);
+                    } else if (payload.type === 'routing_matrix') {
+                        if (payload.matrix) {
+                            if (payload.matrix.hardware && payload.matrix.hardware.allowOut !== undefined) {
+                                isMidiEnabled = !!payload.matrix.hardware.allowOut;
+                                toggleMidi.classList.toggle('active', isMidiEnabled);
+                            }
+                            if (payload.matrix.osc && payload.matrix.osc.allowOut !== undefined) {
+                                isOscEnabled = !!payload.matrix.osc.allowOut;
+                                toggleOsc.classList.toggle('active', isOscEnabled);
+                            }
+                        }
+                    } else if (payload.type === 'sessions_list') {
+                        updateSessionsUI(payload.sessions);
+                    } else if (payload.type === 'bypass_status') {
+                        updateBypassUI(payload.enabled);
+                    } else if (payload.type === 'error') {
+                        console.warn('[WS ERROR]', payload.message);
+                        socketStatus.textContent = '[ ERROR: ' + String(payload.message || 'WS') + ' ]';
                     }
-                } catch (e) {
-                    console.error('Error parseando mensaje:', e);
+                } catch (err) {
+                    console.error('Error parseando telemetría:', err);
                 }
             };
         }
 
-        function handleTelemetryEvent(data) {
-            totalEventsCount++;
-            if (liveTotalCount) liveTotalCount.textContent = totalEventsCount.toLocaleString();
+        // Consulta inmediata vía HTTP REST para poblar los selects sin esperar el handshake WS
+        fetch(`${apiBase}/api/devices`)
+            .then(res => res.json())
+            .then(data => updateDeviceDropdowns(data))
+            .catch(() => {});
 
-            if (data.event === 'noteon') {
-                activeNotesCount++;
-            } else if (data.event === 'noteoff' && activeNotesCount > 0) {
-                activeNotesCount--;
+        initWebSocket();
+
+        function handleMidiLearnCaptured(binding) {
+            if (!binding) return;
+            // Actualizar campos del inspector automáticamente
+            if (binding.type === 'note') {
+                mapInputType.value = 'note';
+            } else if (binding.type === 'cc') {
+                mapInputType.value = 'cc';
             }
-            if (liveActiveNotes) liveActiveNotes.textContent = activeNotesCount;
+            if (binding.channel !== undefined) mapChannel.value = binding.channel;
+            if (binding.index !== undefined) mapNoteCc.value = binding.index;
 
-            if (!liveTelemetryTbody) return;
+            updateLearnButtonUI(false);
+
+            if (typeof syncInspectorToCurrentRule === 'function') {
+                syncInspectorToCurrentRule();
+            }
+
+            // Destello visual de confirmación en el inspector
+            btnMidiLearn.style.backgroundColor = 'var(--led-green)';
+            btnMidiLearn.style.color = '#fff';
+            learnBtnLabel.textContent = `¡CAPTURADO: ${binding.type.toUpperCase()} CH ${binding.channel} #${binding.index}!`;
+            setTimeout(() => {
+                btnMidiLearn.style.backgroundColor = '';
+                btnMidiLearn.style.color = '';
+                updateLearnButtonUI(false);
+            }, 1800);
+        }
+
+        function handleTelemetry(data) {
+            if (!data || data.protocol === 'system') return;
+
+            if (data.protocol === 'osc') {
+                handleOscTelemetry(data);
+                return;
+            }
+
+            totalCount++;
+            valTotal.textContent = totalCount.toLocaleString();
+
+            const noteKey = `${data.channel || 1}:${data.note ?? 0}`;
+            if (data.event === 'noteon') {
+                if (data.velocity === undefined || data.velocity > 0) {
+                    activeNoteSet.add(noteKey);
+                } else {
+                    activeNoteSet.delete(noteKey);
+                }
+            } else if (data.event === 'noteoff') {
+                activeNoteSet.delete(noteKey);
+            }
+            activeNotes = activeNoteSet.size;
+            valActive.textContent = String(activeNotes);
+
+            if (data.channel) {
+                triggerChannelLed(data.channel);
+            }
+
+            if (data.dir === 'out' && data.midiStatus && data.midiStatus.name) {
+                valTarget.textContent = data.midiStatus.name;
+            }
+
+            if (isPaused) return;
 
             const tr = document.createElement('tr');
+            tr.className = 'row-flash';
+
+            const targetName = data.midiStatus?.name || (data.clientId ? data.clientId : 'Local');
+            tr.setAttribute('data-device', targetName);
+
+            // Respetar filtro activo
+            if (activeMidiScope !== 'all' && targetName !== activeMidiScope) {
+                tr.style.display = 'none';
+            }
+
             const timeStr = new Date(data.timestamp || Date.now()).toISOString().split('T')[1].replace('Z', '');
             const direction = data.dir || 'out';
-            const evtName = (data.event || data.type || 'msg').toUpperCase();
-            const ch = data.channel || (data.protocol === 'osc' ? 'OSC' : 1);
-            const noteOrCc = data.note !== undefined ? data.note : (data.path || '-');
-            const val = data.velocity !== undefined ? data.velocity : (data.args || '-');
-            const hex = data.hex || '-';
-            const target = data.midiStatus?.name || data.target || (data.clientId ? data.clientId : 'Sistema');
+            const eventLabel = String(data.event || data.type || 'msg').toUpperCase();
+            const msgDesc = data.description || (eventLabel + (data.note !== undefined ? ' ' + data.note : ''));
+            const valDisplay = String(data.velocity !== undefined ? data.velocity : '-');
+            let hexDisplay = data.hex || '-';
+            if (!data.hex && data.event === 'noteon' && data.channel !== undefined && data.note !== undefined) {
+                hexDisplay = '9' + (Number(data.channel) - 1).toString(16) + ' ' + Number(data.note).toString(16);
+            }
 
             const tdTime = document.createElement('td');
             tdTime.style.color = 'var(--text-muted)';
             tdTime.textContent = timeStr;
 
             const tdDir = document.createElement('td');
-            tdDir.style.fontWeight = '700';
             tdDir.style.color = direction === 'in' ? 'var(--accent-cyan)' : 'var(--led-green)';
+            tdDir.style.fontWeight = '700';
             tdDir.textContent = direction;
 
-            const tdEvt = document.createElement('td');
-            tdEvt.style.fontWeight = '600';
-            tdEvt.textContent = evtName;
+            const tdDesc = document.createElement('td');
+            tdDesc.style.color = 'var(--text-primary)';
+            tdDesc.style.fontWeight = '600';
+            tdDesc.textContent = msgDesc;
 
             const tdCh = document.createElement('td');
-            tdCh.textContent = String(ch);
-
-            const tdNote = document.createElement('td');
-            tdNote.textContent = String(noteOrCc);
+            tdCh.style.fontWeight = '600';
+            tdCh.style.color = 'var(--accent-cyan)';
+            tdCh.textContent = String(data.channel || 1);
 
             const tdVal = document.createElement('td');
+            tdVal.style.color = 'var(--text-primary)';
             tdVal.style.fontWeight = '700';
-            tdVal.textContent = String(val);
+            tdVal.textContent = valDisplay;
 
             const tdHex = document.createElement('td');
-            tdHex.style.fontFamily = 'var(--font-mono)';
             tdHex.style.color = 'var(--text-muted)';
-            tdHex.textContent = hex;
+            tdHex.textContent = hexDisplay;
 
             const tdTarget = document.createElement('td');
-            tdTarget.style.color = 'var(--text-muted)';
-            tdTarget.textContent = target;
+            tdTarget.style.color = 'var(--text-dim)';
+            tdTarget.textContent = targetName;
 
             tr.appendChild(tdTime);
             tr.appendChild(tdDir);
-            tr.appendChild(tdEvt);
+            tr.appendChild(tdDesc);
             tr.appendChild(tdCh);
-            tr.appendChild(tdNote);
             tr.appendChild(tdVal);
             tr.appendChild(tdHex);
             tr.appendChild(tdTarget);
 
-            liveTelemetryTbody.insertBefore(tr, liveTelemetryTbody.firstChild);
-            if (liveTelemetryTbody.children.length > 100) {
-                liveTelemetryTbody.removeChild(liveTelemetryTbody.lastChild);
+            tbody.insertBefore(tr, tbody.firstChild);
+
+            if (tbody.children.length > 100) {
+                tbody.removeChild(tbody.lastChild);
+            }
+            feedCounter.textContent = `${tbody.children.length} ENTRADAS`;
+        }
+
+        function handleOscTelemetry(data) {
+            oscPacketCount++;
+            oscCounter.textContent = `${oscPacketCount} PAQUETES`;
+
+            if (isPaused) return;
+
+            const tr = document.createElement('tr');
+            tr.className = 'row-flash';
+
+            const timeStr = new Date(data.timestamp || Date.now()).toISOString().split('T')[1].replace('Z', '');
+            const direction = data.dir || 'out';
+            const latUs = Number(data.durationUs) || 0;
+
+            const tdTime = document.createElement('td');
+            tdTime.style.color = 'var(--text-muted)';
+            tdTime.textContent = timeStr;
+
+            const tdDir = document.createElement('td');
+            tdDir.style.color = 'var(--accent-violet)';
+            tdDir.style.fontWeight = '700';
+            tdDir.textContent = direction;
+
+            const tdPath = document.createElement('td');
+            tdPath.style.color = 'var(--accent-cyan)';
+            tdPath.style.fontWeight = '600';
+            tdPath.textContent = String(data.path || '');
+
+            const tdTypes = document.createElement('td');
+            tdTypes.style.color = 'var(--text-muted)';
+            tdTypes.style.fontWeight = '600';
+            tdTypes.textContent = String(data.types || '');
+
+            const tdArgs = document.createElement('td');
+            tdArgs.style.color = 'var(--text-primary)';
+            tdArgs.style.fontWeight = '600';
+            tdArgs.textContent = String(data.args || '');
+
+            const tdLat = document.createElement('td');
+            tdLat.style.color = 'var(--led-green)';
+            tdLat.style.fontWeight = '600';
+            tdLat.textContent = `${latUs.toFixed(1)} µs`;
+
+            const tdTarget = document.createElement('td');
+            tdTarget.style.color = 'var(--text-dim)';
+            tdTarget.textContent = String(data.target || '');
+
+            tr.appendChild(tdTime);
+            tr.appendChild(tdDir);
+            tr.appendChild(tdPath);
+            tr.appendChild(tdTypes);
+            tr.appendChild(tdArgs);
+            tr.appendChild(tdLat);
+            tr.appendChild(tdTarget);
+
+            oscTbody.insertBefore(tr, oscTbody.firstChild);
+
+            if (oscTbody.children.length > 100) {
+                oscTbody.removeChild(oscTbody.lastChild);
             }
         }
 
-        function clearLiveTelemetry() {
-            if (liveTelemetryTbody) {
-                while (liveTelemetryTbody.firstChild) {
-                    liveTelemetryTbody.removeChild(liveTelemetryTbody.firstChild);
+        function updateBypassUI(enabled) {
+            isBypass = !!enabled;
+            if (isBypass) {
+                bypassText.textContent = 'MODO BYPASS (ACTIVO)';
+                btnBypass.style.borderColor = 'var(--led-amber)';
+                btnBypass.style.color = 'var(--led-amber)';
+                btnBypass.style.boxShadow = '0 0 10px rgba(245, 158, 11, 0.25)';
+            } else {
+                bypassText.textContent = 'MODO BYPASS (OFF)';
+                btnBypass.style.borderColor = 'var(--border-hairline)';
+                btnBypass.style.color = 'var(--text-secondary)';
+                btnBypass.style.boxShadow = 'none';
+            }
+        }
+
+        btnBypass.addEventListener('click', () => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'set_bypass', enabled: !isBypass }));
+            }
+        });
+
+        // --- 6. GESTIÓN INTEGRAL DE LA PESTAÑA MAPPING MATRIX (ESTILO MIDISHORTCUT) ---
+        const matrixRulesTbody = document.getElementById('matrix-rules-tbody');
+        const mappingCounter = document.getElementById('mapping-counter');
+        const mapEnabled = document.getElementById('map-enabled');
+        const mapTriggerCond = document.getElementById('map-trigger-cond');
+        const mapTriggerVal = document.getElementById('map-trigger-val');
+        const btnShortcutLearn = document.getElementById('btn-shortcut-learn');
+        const shortcutBtnLabel = document.getElementById('shortcut-btn-label');
+        const mapShortcutDisplay = document.getElementById('map-shortcut-display');
+        const mapDelay = document.getElementById('map-delay');
+        const mapMidiOut = document.getElementById('map-midi-out');
+        const mapDescription = document.getElementById('map-description');
+        const btnAddRule = document.getElementById('btn-add-rule');
+        const btnDelRule = document.getElementById('btn-del-rule');
+
+        let mappingRules = [
+            { id: 1, value: "", description: "Copy", inputType: "Note On & Off", shortcut: "command + C", channel: 1, note: 73, delay: 0, trigger: "Press", enabled: true, midiOut: false, triggerCond: "exact", triggerVal: 127 },
+            { id: 2, value: "", description: "Paste", inputType: "Note On & Off", shortcut: "command + V", channel: 1, note: 113, delay: 0, trigger: "Press", enabled: true, midiOut: false, triggerCond: "exact", triggerVal: 127 },
+            { id: 3, value: "", description: "A", inputType: "Note On & Off", shortcut: "shift + A", channel: 1, note: 96, delay: 0, trigger: "Press", enabled: true, midiOut: false, triggerCond: "exact", triggerVal: 127 },
+            { id: 4, value: "", description: "B", inputType: "Note On & Off", shortcut: "shift + B", channel: 1, note: 97, delay: 0, trigger: "Press", enabled: true, midiOut: false, triggerCond: "exact", triggerVal: 127 },
+            { id: 5, value: "", description: "Prev Item", inputType: "Midi Control Value (CC)", shortcut: "command + [", channel: 1, note: 118, delay: 0, trigger: "Above value: 63", enabled: true, midiOut: false, triggerCond: "above", triggerVal: 63 },
+            { id: 6, value: "", description: "Next Item", inputType: "Midi Control Value (CC)", shortcut: "command + ]", channel: 1, note: 119, delay: 0, trigger: "Above value: 63", enabled: true, midiOut: false, triggerCond: "above", triggerVal: 63 },
+            { id: 7, value: "", description: "Dock", inputType: "Note On & Off", shortcut: "command + 1", channel: 1, note: 0, delay: 0, trigger: "Press", enabled: true, midiOut: false, triggerCond: "exact", triggerVal: 127 }
+        ];
+
+        let selectedRuleId = 5;
+
+        function renderMappingMatrix() {
+            if (!matrixRulesTbody) return;
+            matrixRulesTbody.innerHTML = '';
+            mappingRules.forEach(rule => {
+                const tr = document.createElement('tr');
+                if (rule.id === selectedRuleId) {
+                    tr.classList.add('selected');
+                    tr.style.backgroundColor = 'var(--bg-panel-hover)';
+                    tr.style.borderLeft = '3px solid var(--accent-cyan)';
+                } else {
+                    tr.style.borderLeft = '3px solid transparent';
                 }
-            }
+                tr.style.cursor = 'pointer';
+                tr.onclick = () => selectMappingRule(rule.id);
+
+                const tdId = document.createElement('td');
+                tdId.style.color = 'var(--text-muted)';
+                tdId.style.fontWeight = '700';
+                tdId.textContent = String(rule.id);
+
+                const tdVal = document.createElement('td');
+                tdVal.textContent = rule.value || '-';
+
+                const tdDesc = document.createElement('td');
+                tdDesc.style.color = 'var(--text-primary)';
+                tdDesc.style.fontWeight = '600';
+                tdDesc.textContent = rule.description;
+
+                const tdType = document.createElement('td');
+                tdType.style.color = rule.inputType.includes('CC') ? 'var(--accent-cyan)' : 'var(--accent-violet)';
+                tdType.textContent = rule.inputType;
+
+                const tdShortcut = document.createElement('td');
+                tdShortcut.style.color = 'var(--led-green)';
+                tdShortcut.style.fontWeight = '600';
+                tdShortcut.style.fontFamily = "'JetBrains Mono', monospace";
+                tdShortcut.textContent = rule.shortcut;
+
+                const tdCh = document.createElement('td');
+                tdCh.style.fontWeight = '600';
+                tdCh.textContent = String(rule.channel);
+
+                const tdNote = document.createElement('td');
+                tdNote.style.fontWeight = '700';
+                tdNote.style.color = 'var(--accent-cyan)';
+                tdNote.textContent = String(rule.note);
+
+                const tdDelay = document.createElement('td');
+                tdDelay.style.color = 'var(--text-muted)';
+                tdDelay.textContent = String(rule.delay);
+
+                const tdTrigger = document.createElement('td');
+                tdTrigger.style.color = 'var(--text-secondary)';
+                tdTrigger.textContent = rule.trigger;
+
+                tr.appendChild(tdId);
+                tr.appendChild(tdVal);
+                tr.appendChild(tdDesc);
+                tr.appendChild(tdType);
+                tr.appendChild(tdShortcut);
+                tr.appendChild(tdCh);
+                tr.appendChild(tdNote);
+                tr.appendChild(tdDelay);
+                tr.appendChild(tdTrigger);
+                matrixRulesTbody.appendChild(tr);
+            });
+            if (mappingCounter) mappingCounter.textContent = `${mappingRules.length} REGLAS`;
         }
 
-        function triggerPanic() {
+        const INPUT_TYPE_LABELS = {
+            cc: 'Midi Control Value (CC)',
+            note: 'Note On & Off',
+            pitchbend: 'Pitch Bend',
+            osc: 'OSC Datagram'
+        };
+
+        function resolveInputTypeKey(rule) {
+            if (rule.inputTypeKey && INPUT_TYPE_LABELS[rule.inputTypeKey]) return rule.inputTypeKey;
+            const t = String(rule.inputType || '').toLowerCase();
+            if (t.includes('cc') || t.includes('control')) return 'cc';
+            if (t.includes('pitch')) return 'pitchbend';
+            if (t.includes('osc')) return 'osc';
+            return 'note';
+        }
+
+        function formatTriggerLabel(cond, val) {
+            const v = val ?? 127;
+            if (cond === 'above') return `Above value: ${v}`;
+            if (cond === 'below') return `Below value: ${v}`;
+            if (cond === 'toggle') return 'Toggle';
+            return v === 127 ? 'Press' : `Exact value: ${v}`;
+        }
+
+        function selectMappingRule(id) {
+            selectedRuleId = id;
+            const rule = mappingRules.find(r => r.id === id);
+            if (!rule) return;
+
+            mapEnabled.checked = rule.enabled;
+            mapInputType.value = resolveInputTypeKey(rule);
+            mapChannel.value = rule.channel;
+            mapNoteCc.value = rule.note;
+            mapTriggerCond.value = rule.triggerCond || 'exact';
+            mapTriggerVal.value = rule.triggerVal ?? 127;
+            mapShortcutDisplay.textContent = rule.shortcut;
+            mapDelay.value = rule.delay;
+            mapMidiOut.checked = rule.midiOut || false;
+            mapDescription.value = rule.description;
+
+            renderMappingMatrix();
+        }
+
+        function syncInspectorToCurrentRule() {
+            const rule = mappingRules.find(r => r.id === selectedRuleId);
+            if (!rule) return;
+
+            rule.enabled = mapEnabled.checked;
+            const typeKey = INPUT_TYPE_LABELS[mapInputType.value] ? mapInputType.value : 'note';
+            rule.inputTypeKey = typeKey;
+            rule.inputType = INPUT_TYPE_LABELS[typeKey];
+            const parsedCh = parseInt(mapChannel.value, 10);
+            rule.channel = Number.isFinite(parsedCh) ? parsedCh : 1;
+            const parsedNote = parseInt(mapNoteCc.value, 10);
+            rule.note = Number.isFinite(parsedNote) ? parsedNote : 0;
+            rule.triggerCond = mapTriggerCond.value;
+            const parsedTrigVal = parseInt(mapTriggerVal.value, 10);
+            rule.triggerVal = Number.isFinite(parsedTrigVal) ? parsedTrigVal : 0;
+            rule.trigger = formatTriggerLabel(rule.triggerCond, rule.triggerVal);
+            rule.shortcut = mapShortcutDisplay.textContent;
+            const parsedDelay = parseInt(mapDelay.value, 10);
+            rule.delay = Number.isFinite(parsedDelay) ? parsedDelay : 0;
+            rule.midiOut = mapMidiOut.checked;
+            rule.description = mapDescription.value;
+
+            renderMappingMatrix();
+        }
+
+        [mapEnabled, mapInputType, mapChannel, mapNoteCc, mapTriggerCond, mapTriggerVal, mapDelay, mapMidiOut, mapDescription].forEach(el => {
+            if (el) {
+                el.addEventListener('input', syncInspectorToCurrentRule);
+                el.addEventListener('change', syncInspectorToCurrentRule);
+            }
+        });
+
+        if (btnAddRule) {
+            btnAddRule.addEventListener('click', () => {
+                const nextId = mappingRules.length > 0 ? Math.max(...mappingRules.map(r => r.id)) + 1 : 1;
+                mappingRules.push({
+                    id: nextId,
+                    value: "",
+                    description: "Nueva Acción",
+                    inputType: "Note On & Off",
+                    shortcut: "space",
+                    channel: 1,
+                    note: 60,
+                    delay: 0,
+                    trigger: "Press",
+                    enabled: true,
+                    midiOut: false,
+                    triggerCond: "exact",
+                    triggerVal: 127
+                });
+                selectMappingRule(nextId);
+            });
+        }
+
+        if (btnDelRule) {
+            btnDelRule.addEventListener('click', () => {
+                if (mappingRules.length <= 1) return;
+                mappingRules = mappingRules.filter(r => r.id !== selectedRuleId);
+                selectMappingRule(mappingRules[0].id);
+            });
+        }
+
+        // CAPTURA DE SHORTCUT LEARN EN INSPECTOR
+        let isLearningShortcut = false;
+        let activeShortcutHandler = null;
+        function stopShortcutLearn() {
+            if (activeShortcutHandler) {
+                window.removeEventListener('keydown', activeShortcutHandler);
+                activeShortcutHandler = null;
+            }
+            if (btnShortcutLearn) btnShortcutLearn.classList.remove('active-learning');
+            if (shortcutBtnLabel) shortcutBtnLabel.textContent = "SHORTCUT LEARN";
+            isLearningShortcut = false;
+        }
+        if (btnShortcutLearn) {
+            btnShortcutLearn.addEventListener('click', () => {
+                if (isLearningShortcut) {
+                    stopShortcutLearn();
+                    return;
+                }
+                stopShortcutLearn();
+                isLearningShortcut = true;
+                btnShortcutLearn.classList.add('active-learning');
+                shortcutBtnLabel.textContent = "PRESIONA TECLA...";
+
+                activeShortcutHandler = (e) => {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    if (e.key === 'Escape') {
+                        stopShortcutLearn();
+                        return;
+                    }
+                    const modifiers = [];
+                    if (e.metaKey || e.ctrlKey) modifiers.push('ctrl');
+                    if (e.altKey) modifiers.push('alt');
+                    if (e.shiftKey) modifiers.push('shift');
+
+                    let key = e.key.toLowerCase();
+                    if (key === 'control' || key === 'alt' || key === 'shift' || key === 'meta') {
+                        return; // Espera la tecla principal
+                    }
+
+                    const finalCombo = modifiers.length > 0 ? `${modifiers.join(' + ')} + ${key}` : key;
+                    mapShortcutDisplay.textContent = finalCombo;
+
+                    stopShortcutLearn();
+                    syncInspectorToCurrentRule();
+                };
+
+                window.addEventListener('keydown', activeShortcutHandler);
+            });
+        }
+
+        // Inicializar vista Mapping Matrix
+        selectMappingRule(5);
+
+        // --- 5. ACCIONES & TECLADO ---
+        const btnToggleNewSession = document.getElementById('btn-toggle-new-session');
+        const newSessionForm = document.getElementById('new-session-form');
+        const btnCancelSession = document.getElementById('btn-cancel-session');
+        const btnSaveSession = document.getElementById('btn-save-session');
+
+        if (btnToggleNewSession && newSessionForm) {
+            btnToggleNewSession.addEventListener('click', () => {
+                const isHidden = newSessionForm.style.display === 'none';
+                newSessionForm.style.display = isHidden ? 'flex' : 'none';
+            });
+        }
+
+        if (btnCancelSession && newSessionForm) {
+            btnCancelSession.addEventListener('click', () => {
+                newSessionForm.style.display = 'none';
+            });
+        }
+
+        if (btnSaveSession && newSessionForm) {
+            btnSaveSession.addEventListener('click', () => {
+                const label = document.getElementById('input-session-label').value.trim();
+                const clientId = document.getElementById('input-session-id').value.trim();
+                const midiChannel = parseInt(document.getElementById('select-session-channel').value, 10);
+                const oscPort = parseInt(document.getElementById('input-session-port').value, 10);
+                const oscPrefix = document.getElementById('input-session-prefix').value.trim();
+
+                if (!clientId) {
+                    alert('Por favor especifica un ID único para el proyecto.');
+                    return;
+                }
+
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({
+                        type: 'register_client',
+                        clientId,
+                        label,
+                        midiChannel,
+                        oscPort,
+                        oscPrefix
+                    }));
+                }
+
+                newSessionForm.style.display = 'none';
+            });
+        }
+
+        document.getElementById('btn-panic').addEventListener('click', () => {
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: 'panic' }));
             }
-            activeNotesCount = 0;
-            if (liveActiveNotes) liveActiveNotes.textContent = '0';
-        }
+            activeNoteSet.clear();
+            activeNotes = 0;
+            valActive.textContent = '0';
+        });
 
-        // Iniciar conexión al cargar
-        connectWebSocket();
+        btnPause.addEventListener('click', () => {
+            isPaused = !isPaused;
+            pauseText.textContent = isPaused ? 'REANUDAR' : 'PAUSAR VISTA';
+            btnPause.style.borderColor = isPaused ? 'var(--led-amber)' : 'var(--border-hairline)';
+            btnPause.style.color = isPaused ? 'var(--led-amber)' : 'var(--text-secondary)';
+        });
 
-        function addNewRule() {
-            console.log('Nueva regla agregada');
-        }
+        document.getElementById('btn-clear').addEventListener('click', () => {
+            tbody.innerHTML = '';
+            oscTbody.innerHTML = '';
+            totalCount = 0;
+            oscPacketCount = 0;
+            valTotal.textContent = '0';
+            feedCounter.textContent = '0 ENTRADAS';
+            oscCounter.textContent = '0 PAQUETES';
+        });
 
-        function deleteSelectedRule() {
-            console.log('Regla eliminada:', selectedRowId);
-        }
-
-        // Navegación por Pestañas Principales
-        function switchMainTab(tabName) {
-            const tabs = document.querySelectorAll('.nav-tabs .nav-tab');
-            tabs.forEach(t => t.classList.remove('active'));
-
-            document.querySelectorAll('.view-content').forEach(v => {
-                v.classList.remove('active');
-                v.style.display = 'none';
-            });
-
-            if (tabName === 'mapping') {
-                tabs[0].classList.add('active');
-                const v = document.getElementById('view-mapping');
-                v.classList.add('active');
-                v.style.display = 'flex';
-            } else if (tabName === 'shift-engine') {
-                tabs[1].classList.add('active');
-                const v = document.getElementById('view-shift-engine');
-                v.classList.add('active');
-                v.style.display = 'block';
-            } else if (tabName === 'live-monitor') {
-                tabs[2].classList.add('active');
-                const v = document.getElementById('view-live-monitor');
-                v.classList.add('active');
-                v.style.display = 'flex';
+        window.addEventListener('keydown', (e) => {
+            if (
+                isLearningShortcut ||
+                e.ctrlKey || e.metaKey || e.altKey ||
+                /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') ||
+                e.target?.isContentEditable
+            ) {
+                return;
             }
-        }
-
-        // Lógica de Matriz & Shift Engine
-        let shiftMode = 'toggle';
-        let currentShiftLayer = 0;
-        let isLearningShift = false;
-        let shiftTriggerNote = 100; // E7
-
-        const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-        function midiNumToNote(num) {
-            const n = NOTE_NAMES[num % 12];
-            const oct = Math.floor(num / 12) - 1;
-            return `${n}${oct}`;
-        }
-
-        const padGridEl = document.getElementById('padGrid');
-        if (padGridEl) {
-            for (let r = 7; r >= 0; r--) {
-                for (let c = 0; c < 8; c++) {
-                    const noteNum = (r + 1) * 16 + c;
-                    const pad = document.createElement('div');
-                    pad.className = 'pad';
-                    pad.id = `pad-matrix-${noteNum}`;
-
-                    if (noteNum === shiftTriggerNote) {
-                        pad.classList.add('is-shift-trigger');
-                    }
-
-                    const noteDiv = document.createElement('div');
-                    noteDiv.className = 'pad-note';
-                    noteDiv.textContent = midiNumToNote(noteNum);
-
-                    const chnlDiv = document.createElement('div');
-                    chnlDiv.className = 'pad-chnl';
-                    chnlDiv.textContent = 'Ch 1';
-
-                    const roleDiv = document.createElement('div');
-                    roleDiv.className = 'pad-role';
-                    roleDiv.textContent = noteNum === shiftTriggerNote ? 'SHIFT' : 'PAD';
-
-                    pad.appendChild(noteDiv);
-                    pad.appendChild(chnlDiv);
-                    pad.appendChild(roleDiv);
-
-                    pad.addEventListener('click', () => {
-                        if (isLearningShift) {
-                            assignShiftTrigger(noteNum);
-                            toggleShiftLearn(false);
-                        } else {
-                            pad.classList.toggle('active-on');
-                        }
-                    });
-
-                    padGridEl.appendChild(pad);
-                }
+            if (e.key === 'p' || e.key === 'P') {
+                document.getElementById('btn-panic').click();
+            } else if (e.key === ' ') {
+                e.preventDefault();
+                btnPause.click();
+            } else if (e.key === 'c' || e.key === 'C') {
+                document.getElementById('btn-clear').click();
             }
-        }
-
-        function toggleShiftMode() {
-            shiftMode = shiftMode === 'toggle' ? 'flash' : 'toggle';
-            document.getElementById('btnToggleMode').textContent = shiftMode.toUpperCase();
-        }
-
-        function setShiftLayer(layer) {
-            currentShiftLayer = layer;
-            const baseBtn = document.getElementById('layerBaseBtn');
-            const shiftBtn = document.getElementById('layerShiftBtn');
-
-            if (layer === 0) {
-                baseBtn.className = 'layer-option selected-base';
-                shiftBtn.className = 'layer-option';
-            } else {
-                baseBtn.className = 'layer-option';
-                shiftBtn.className = 'layer-option selected-shift';
-            }
-        }
-
-        function toggleShiftLearn(forceState) {
-            isLearningShift = typeof forceState === 'boolean' ? forceState : !isLearningShift;
-            const btn = document.getElementById('btnLearnShift');
-            const txt = document.getElementById('learnShiftText');
-
-            if (isLearningShift) {
-                btn.classList.add('listening');
-                txt.textContent = 'PULSA UN PAD...';
-            } else {
-                btn.classList.remove('listening');
-                txt.textContent = 'MIDI LEARN';
-            }
-        }
-
-        function assignShiftTrigger(note) {
-            const oldPad = document.getElementById(`pad-matrix-${shiftTriggerNote}`);
-            if (oldPad) {
-                oldPad.classList.remove('is-shift-trigger');
-                const role = oldPad.querySelector('.pad-role');
-                if (role) role.textContent = 'PAD';
-            }
-
-            shiftTriggerNote = note;
-            const newPad = document.getElementById(`pad-matrix-${note}`);
-            if (newPad) {
-                newPad.classList.add('is-shift-trigger');
-                const role = newPad.querySelector('.pad-role');
-                if (role) role.textContent = 'SHIFT';
-            }
-
-            document.getElementById('displayShiftTrigger').textContent = `${midiNumToNote(note)} (Ch 1)`;
-        }
-
-        function clearPadStates() {
-            document.querySelectorAll('#padGrid .pad.active-on').forEach(p => p.classList.remove('active-on'));
-        }
+        });
     </script>
 </body>
 </html>

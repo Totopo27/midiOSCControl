@@ -18,7 +18,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ws://localhost:8081 ws://127.0.0.1:8081 wss:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:;"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:3000 http://localhost:3000 ws://127.0.0.1:8081 ws://localhost:8081; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; base-uri 'self'; form-action 'self';"
     }
   },
   "bundle": {

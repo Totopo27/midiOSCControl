@@ -313,7 +313,6 @@ class LiveSentinelApp {
                 'midi_monitor.html',
                 'midi_shortcut_studio.html',
                 'dist/index.html',
-                'dist/mockup_shift_matrix.html',
                 'favicon.ico'
             ];
             if (!allowedFiles.includes(fileName)) {
@@ -343,7 +342,8 @@ class LiveSentinelApp {
                     res.writeHead(200, { 
                         'Content-Type': contentType,
                         'X-Content-Type-Options': 'nosniff',
-                        'X-Frame-Options': 'DENY'
+                        'X-Frame-Options': 'DENY',
+                        'Referrer-Policy': 'no-referrer'
                     });
                     res.end(content, 'utf-8');
                 }

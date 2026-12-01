@@ -4,9 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MIDI & OSC Control Console</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         /* ==========================================================================
            COLOR SYSTEM & TOKENS (Inspirado en The Lobby Overwatch + Live Mission Control)
@@ -1351,9 +1348,10 @@
         const themeIcon = document.getElementById('theme-icon');
 
         function applyTheme(theme) {
-            document.documentElement.setAttribute('data-theme', theme);
-            localStorage.setItem('midicontrol_theme', theme);
-            if (theme === 'light') {
+            const safeTheme = theme === 'light' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-theme', safeTheme);
+            try { localStorage.setItem('midicontrol_theme', safeTheme); } catch (_) {}
+            if (safeTheme === 'light') {
                 themeLabel.textContent = 'TEMA: CLARO';
                 themeIcon.textContent = '[☼]';
             } else {
@@ -1362,7 +1360,8 @@
             }
         }
 
-        const savedTheme = localStorage.getItem('midicontrol_theme') || 'dark';
+        let savedTheme = 'dark';
+        try { savedTheme = localStorage.getItem('midicontrol_theme') || 'dark'; } catch (_) {}
         applyTheme(savedTheme);
 
         themeToggleBtn.addEventListener('click', () => {
@@ -1383,6 +1382,7 @@
         // --- 3. ESTADO Y VARIABLES DE TELEMETRÍA ---
         let totalCount = 0;
         let activeNotes = 0;
+        const activeNoteSet = new Set();
         let isPaused = false;
         let oscPacketCount = 0;
         const channelTimers = {};
@@ -1437,7 +1437,7 @@
             const rows = tbody.querySelectorAll('tr');
             rows.forEach(tr => {
                 const target = tr.getAttribute('data-device') || '';
-                if (activeMidiScope === 'all' || target.includes(activeMidiScope)) {
+                if (activeMidiScope === 'all' || target === activeMidiScope) {
                     tr.style.display = '';
                 } else {
                     tr.style.display = 'none';
@@ -1734,7 +1734,12 @@
         // --- 4. WEBSOCKET DE TELEMETRÍA Y CONTROL ---
         let ws = null;
         let wsReconnectTimer = null;
-        const wsHost = window.location.hostname || '127.0.0.1';
+        const rawHost = window.location.hostname;
+        const isTauriOrigin = rawHost === 'tauri.localhost' || rawHost.endsWith('.localhost') || window.location.protocol === 'tauri:';
+        const wsHost = (!rawHost || isTauriOrigin) ? '127.0.0.1' : rawHost;
+        const urlToken = new URLSearchParams(window.location.search).get('token');
+        const wsQuery = urlToken ? `?token=${encodeURIComponent(urlToken)}` : '';
+        const apiBase = isTauriOrigin ? `http://${wsHost}:3000` : '';
 
         function updateSessionsUI(sessions) {
             const container = document.getElementById('sessions-cards-container');
@@ -1825,7 +1830,14 @@
                 return;
             }
 
-            ws = new WebSocket(`ws://${wsHost}:8081`);
+            try {
+                ws = new WebSocket(`ws://${wsHost}:8081${wsQuery}`);
+            } catch (_) {
+                socketStatus.textContent = '[ REINTENTANDO... ]';
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = setTimeout(initWebSocket, 2000);
+                return;
+            }
 
             ws.onopen = () => {
                 socketLed.style.backgroundColor = 'var(--led-green)';
@@ -1877,6 +1889,9 @@
                         updateSessionsUI(payload.sessions);
                     } else if (payload.type === 'bypass_status') {
                         updateBypassUI(payload.enabled);
+                    } else if (payload.type === 'error') {
+                        console.warn('[WS ERROR]', payload.message);
+                        socketStatus.textContent = '[ ERROR: ' + String(payload.message || 'WS') + ' ]';
                     }
                 } catch (err) {
                     console.error('Error parseando telemetría:', err);
@@ -1885,7 +1900,7 @@
         }
 
         // Consulta inmediata vía HTTP REST para poblar los selects sin esperar el handshake WS
-        fetch('/api/devices')
+        fetch(`${apiBase}/api/devices`)
             .then(res => res.json())
             .then(data => updateDeviceDropdowns(data))
             .catch(() => {});
@@ -1921,6 +1936,8 @@
         }
 
         function handleTelemetry(data) {
+            if (!data || data.protocol === 'system') return;
+
             if (data.protocol === 'osc') {
                 handleOscTelemetry(data);
                 return;
@@ -1929,18 +1946,24 @@
             totalCount++;
             valTotal.textContent = totalCount.toLocaleString();
 
+            const noteKey = `${data.channel || 1}:${data.note ?? 0}`;
             if (data.event === 'noteon') {
-                activeNotes++;
-            } else if (data.event === 'noteoff' && activeNotes > 0) {
-                activeNotes--;
+                if (data.velocity === undefined || data.velocity > 0) {
+                    activeNoteSet.add(noteKey);
+                } else {
+                    activeNoteSet.delete(noteKey);
+                }
+            } else if (data.event === 'noteoff') {
+                activeNoteSet.delete(noteKey);
             }
-            valActive.textContent = activeNotes;
+            activeNotes = activeNoteSet.size;
+            valActive.textContent = String(activeNotes);
 
             if (data.channel) {
                 triggerChannelLed(data.channel);
             }
 
-            if (data.midiStatus && data.midiStatus.name) {
+            if (data.dir === 'out' && data.midiStatus && data.midiStatus.name) {
                 valTarget.textContent = data.midiStatus.name;
             }
 
@@ -1953,15 +1976,19 @@
             tr.setAttribute('data-device', targetName);
 
             // Respetar filtro activo
-            if (activeMidiScope !== 'all' && !targetName.includes(activeMidiScope)) {
+            if (activeMidiScope !== 'all' && targetName !== activeMidiScope) {
                 tr.style.display = 'none';
             }
 
             const timeStr = new Date(data.timestamp || Date.now()).toISOString().split('T')[1].replace('Z', '');
             const direction = data.dir || 'out';
-            const msgDesc = data.description || (data.event.toUpperCase() + (data.note !== undefined ? ' ' + data.note : ''));
+            const eventLabel = String(data.event || data.type || 'msg').toUpperCase();
+            const msgDesc = data.description || (eventLabel + (data.note !== undefined ? ' ' + data.note : ''));
             const valDisplay = String(data.velocity !== undefined ? data.velocity : '-');
-            const hexDisplay = data.hex || (data.event === 'noteon' ? '9' + (data.channel-1).toString(16) + ' ' + (data.note).toString(16) : '-');
+            let hexDisplay = data.hex || '-';
+            if (!data.hex && data.event === 'noteon' && data.channel !== undefined && data.note !== undefined) {
+                hexDisplay = '9' + (Number(data.channel) - 1).toString(16) + ' ' + Number(data.note).toString(16);
+            }
 
             const tdTime = document.createElement('td');
             tdTime.style.color = 'var(--text-muted)';
@@ -2022,7 +2049,7 @@
 
             const timeStr = new Date(data.timestamp || Date.now()).toISOString().split('T')[1].replace('Z', '');
             const direction = data.dir || 'out';
-            const latUs = data.durationUs || 0;
+            const latUs = Number(data.durationUs) || 0;
 
             const tdTime = document.createElement('td');
             tdTime.style.color = 'var(--text-muted)';
@@ -2088,7 +2115,7 @@
         }
 
         btnBypass.addEventListener('click', () => {
-            if (ws.readyState === WebSocket.OPEN) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: 'set_bypass', enabled: !isBypass }));
             }
         });
@@ -2189,17 +2216,41 @@
             if (mappingCounter) mappingCounter.textContent = `${mappingRules.length} REGLAS`;
         }
 
+        const INPUT_TYPE_LABELS = {
+            cc: 'Midi Control Value (CC)',
+            note: 'Note On & Off',
+            pitchbend: 'Pitch Bend',
+            osc: 'OSC Datagram'
+        };
+
+        function resolveInputTypeKey(rule) {
+            if (rule.inputTypeKey && INPUT_TYPE_LABELS[rule.inputTypeKey]) return rule.inputTypeKey;
+            const t = String(rule.inputType || '').toLowerCase();
+            if (t.includes('cc') || t.includes('control')) return 'cc';
+            if (t.includes('pitch')) return 'pitchbend';
+            if (t.includes('osc')) return 'osc';
+            return 'note';
+        }
+
+        function formatTriggerLabel(cond, val) {
+            const v = val ?? 127;
+            if (cond === 'above') return `Above value: ${v}`;
+            if (cond === 'below') return `Below value: ${v}`;
+            if (cond === 'toggle') return 'Toggle';
+            return v === 127 ? 'Press' : `Exact value: ${v}`;
+        }
+
         function selectMappingRule(id) {
             selectedRuleId = id;
             const rule = mappingRules.find(r => r.id === id);
             if (!rule) return;
 
             mapEnabled.checked = rule.enabled;
-            mapInputType.value = rule.inputType.includes('CC') ? 'cc' : 'note';
+            mapInputType.value = resolveInputTypeKey(rule);
             mapChannel.value = rule.channel;
             mapNoteCc.value = rule.note;
             mapTriggerCond.value = rule.triggerCond || 'exact';
-            mapTriggerVal.value = rule.triggerVal || 127;
+            mapTriggerVal.value = rule.triggerVal ?? 127;
             mapShortcutDisplay.textContent = rule.shortcut;
             mapDelay.value = rule.delay;
             mapMidiOut.checked = rule.midiOut || false;
@@ -2213,14 +2264,20 @@
             if (!rule) return;
 
             rule.enabled = mapEnabled.checked;
-            rule.inputType = mapInputType.value === 'cc' ? 'Midi Control Value (CC)' : 'Note On & Off';
-            rule.channel = parseInt(mapChannel.value, 10) || 1;
-            rule.note = parseInt(mapNoteCc.value, 10) || 0;
+            const typeKey = INPUT_TYPE_LABELS[mapInputType.value] ? mapInputType.value : 'note';
+            rule.inputTypeKey = typeKey;
+            rule.inputType = INPUT_TYPE_LABELS[typeKey];
+            const parsedCh = parseInt(mapChannel.value, 10);
+            rule.channel = Number.isFinite(parsedCh) ? parsedCh : 1;
+            const parsedNote = parseInt(mapNoteCc.value, 10);
+            rule.note = Number.isFinite(parsedNote) ? parsedNote : 0;
             rule.triggerCond = mapTriggerCond.value;
-            rule.triggerVal = parseInt(mapTriggerVal.value, 10) || 0;
-            rule.trigger = rule.triggerCond === 'above' ? `Above value: ${rule.triggerVal}` : 'Press';
+            const parsedTrigVal = parseInt(mapTriggerVal.value, 10);
+            rule.triggerVal = Number.isFinite(parsedTrigVal) ? parsedTrigVal : 0;
+            rule.trigger = formatTriggerLabel(rule.triggerCond, rule.triggerVal);
             rule.shortcut = mapShortcutDisplay.textContent;
-            rule.delay = parseInt(mapDelay.value, 10) || 0;
+            const parsedDelay = parseInt(mapDelay.value, 10);
+            rule.delay = Number.isFinite(parsedDelay) ? parsedDelay : 0;
             rule.midiOut = mapMidiOut.checked;
             rule.description = mapDescription.value;
 
@@ -2266,14 +2323,34 @@
 
         // CAPTURA DE SHORTCUT LEARN EN INSPECTOR
         let isLearningShortcut = false;
+        let activeShortcutHandler = null;
+        function stopShortcutLearn() {
+            if (activeShortcutHandler) {
+                window.removeEventListener('keydown', activeShortcutHandler);
+                activeShortcutHandler = null;
+            }
+            if (btnShortcutLearn) btnShortcutLearn.classList.remove('active-learning');
+            if (shortcutBtnLabel) shortcutBtnLabel.textContent = "SHORTCUT LEARN";
+            isLearningShortcut = false;
+        }
         if (btnShortcutLearn) {
             btnShortcutLearn.addEventListener('click', () => {
+                if (isLearningShortcut) {
+                    stopShortcutLearn();
+                    return;
+                }
+                stopShortcutLearn();
                 isLearningShortcut = true;
                 btnShortcutLearn.classList.add('active-learning');
                 shortcutBtnLabel.textContent = "PRESIONA TECLA...";
 
-                const handleKeyDown = (e) => {
+                activeShortcutHandler = (e) => {
                     e.preventDefault();
+                    e.stopImmediatePropagation();
+                    if (e.key === 'Escape') {
+                        stopShortcutLearn();
+                        return;
+                    }
                     const modifiers = [];
                     if (e.metaKey || e.ctrlKey) modifiers.push('ctrl');
                     if (e.altKey) modifiers.push('alt');
@@ -2287,14 +2364,11 @@
                     const finalCombo = modifiers.length > 0 ? `${modifiers.join(' + ')} + ${key}` : key;
                     mapShortcutDisplay.textContent = finalCombo;
 
-                    window.removeEventListener('keydown', handleKeyDown);
-                    btnShortcutLearn.classList.remove('active-learning');
-                    shortcutBtnLabel.textContent = "SHORTCUT LEARN";
-                    isLearningShortcut = false;
+                    stopShortcutLearn();
                     syncInspectorToCurrentRule();
                 };
 
-                window.addEventListener('keydown', handleKeyDown);
+                window.addEventListener('keydown', activeShortcutHandler);
             });
         }
 
@@ -2349,9 +2423,10 @@
         }
 
         document.getElementById('btn-panic').addEventListener('click', () => {
-            if (ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'midi', event: 'panic' }));
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'panic' }));
             }
+            activeNoteSet.clear();
             activeNotes = 0;
             valActive.textContent = '0';
         });
@@ -2366,11 +2441,22 @@
         document.getElementById('btn-clear').addEventListener('click', () => {
             tbody.innerHTML = '';
             oscTbody.innerHTML = '';
+            totalCount = 0;
+            oscPacketCount = 0;
+            valTotal.textContent = '0';
             feedCounter.textContent = '0 ENTRADAS';
             oscCounter.textContent = '0 PAQUETES';
         });
 
         window.addEventListener('keydown', (e) => {
+            if (
+                isLearningShortcut ||
+                e.ctrlKey || e.metaKey || e.altKey ||
+                /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') ||
+                e.target?.isContentEditable
+            ) {
+                return;
+            }
             if (e.key === 'p' || e.key === 'P') {
                 document.getElementById('btn-panic').click();
             } else if (e.key === ' ') {
