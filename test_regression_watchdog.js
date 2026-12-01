@@ -8,6 +8,7 @@
  */
 
 const assert = require('assert');
+const JZZ = require('jzz');
 const LiveSentinelApp = require('./src/app');
 const WebSocket = require('ws');
 
@@ -68,9 +69,56 @@ async function testWatchdogGhostReconnectionPrevention() {
     assert.strictEqual(app.targetMidiOut, 'none', 'targetMidiOut debe sincronizarse a none');
     console.log('  -> Dispatch hardware desactivado y sincronizado con el watchdog.');
 
-    // [TEST 4] Cerrar sockets y terminar
+    // [TEST 4] Semántica asimétrica allowIn vs hardware.out=false
+    console.log('[TEST 4] Verificando semántica asimétrica allowIn vs hardware.out=false...');
+    assert.strictEqual(app.processor.midiRouter.isRouteAllowed('hardware', 'system'), true, 'hardware.out=false NO debe matar la entrada hardware->system');
+    assert.strictEqual(app.processor.midiRouter.isRouteAllowed('hardware', 'osc'), true, 'hardware.out=false NO debe matar la entrada hardware->osc');
+    assert.strictEqual(app.processor.midiRouter.isRouteAllowed('hardware', 'hardware'), false, 'hardware.out=false sí debe bloquear hardware->hardware');
+
+    ws.send(JSON.stringify({ type: 'set_routing', target: 'hardware', direction: 'in', allowed: false }));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.strictEqual(app.processor.midiRouter.isRouteAllowed('hardware', 'system'), false, 'hardware.in=false debe bloquear hardware->system');
+    assert.strictEqual(app.processor.midiRouter.isRouteAllowed('hardware', 'osc'), false, 'hardware.in=false debe bloquear hardware->osc');
+
+    // Restaurar hardware in/out = true para prueba de hot-plug
+    ws.send(JSON.stringify({ type: 'set_routing', target: 'hardware', direction: 'in', allowed: true }));
+    ws.send(JSON.stringify({ type: 'set_routing', target: 'hardware', direction: 'out', allowed: true }));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    console.log('  -> Matriz asimétrica allowIn / allowOut verificada.');
+
+    // [TEST 5] Recuperación Hot-Plug Unplug + Replug para Output e Input (y sincronización targetMidiIns)
+    console.log('[TEST 5] Verificando recuperación Hot-Plug USB (Unplug + Replug)...');
+    JZZ.addMidiOut('MockHotPlugOut', JZZ.Widget());
+    JZZ.addMidiIn('MockHotPlugIn', JZZ.Widget());
+    await app.setMidiOutput('MockHotPlugOut');
+    await app.setMidiInput('MockHotPlugIn');
+
+    assert.strictEqual(app.processor.midiRouter.activeOutputName, 'MockHotPlugOut');
+    assert.strictEqual(app.processor.midiRouter.isInputActive('MockHotPlugIn'), true);
+    assert.strictEqual(app.targetMidiIns.has('MockHotPlugIn'), true, 'setMidiInput debe sincronizar targetMidiIns');
+
+    // Simular desconexión física del cable USB
+    JZZ.removeMidiOut('MockHotPlugOut');
+    JZZ.removeMidiIn('MockHotPlugIn');
+    await new Promise((resolve) => setTimeout(resolve, 650));
+
+    assert.strictEqual(app.processor.midiRouter.activeOutputName, null, 'Watchdog debe podar activeOutput desconectado');
+    assert.strictEqual(app.processor.midiRouter.isInputActive('MockHotPlugIn'), false, 'Watchdog debe podar activeInput desconectado');
+
+    // Simular reconexión física del cable USB
+    JZZ.addMidiOut('MockHotPlugOut', JZZ.Widget());
+    JZZ.addMidiIn('MockHotPlugIn', JZZ.Widget());
+    await new Promise((resolve) => setTimeout(resolve, 650));
+
+    assert.strictEqual(app.processor.midiRouter.activeOutputName, 'MockHotPlugOut', 'Watchdog debe reconectar salida tras replug');
+    assert.strictEqual(app.processor.midiRouter.isInputActive('MockHotPlugIn'), true, 'Watchdog debe reconectar entrada tras replug');
+    console.log('  -> Hot-Plug Unplug + Replug verificado al 100% para salida y entrada.');
+
+    // [TEST 6] Cerrar sockets y terminar
     ws.close();
     app.close();
+    try { JZZ.removeMidiOut('MockHotPlugOut'); } catch (_) {}
+    try { JZZ.removeMidiIn('MockHotPlugIn'); } catch (_) {}
 
     console.log('\n================================================================');
     console.log('>> TEST DE REGRESIÓN: APROBADO (PASS)');

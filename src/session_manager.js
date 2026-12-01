@@ -91,6 +91,7 @@ class SessionRegistry {
             oscHost,
             oscPrefix,
             activeNotes: existing ? existing.activeNotes : new Map(),
+            noteFloats: existing ? existing.noteFloats : new Map(),
             registeredAt: existing ? existing.registeredAt : Date.now(),
             updatedAt: Date.now()
         };
@@ -142,10 +143,12 @@ class SessionRegistry {
         return this.sessions.delete(clientId);
     }
 
-    recordNoteOn(clientId, note) {
+    recordNoteOn(clientId, note, noteFloat = null) {
         const session = this.sessions.get(clientId);
         if (session) {
             session.activeNotes.set(note, Date.now());
+            const parsedNF = noteFloat !== null && noteFloat !== undefined ? Number(noteFloat) : NaN;
+            session.noteFloats.set(note, Number.isFinite(parsedNF) ? parsedNF : parseFloat(note));
         }
     }
 
@@ -153,15 +156,28 @@ class SessionRegistry {
         const session = this.sessions.get(clientId);
         if (session) {
             session.activeNotes.delete(note);
+            session.noteFloats.delete(note);
         }
     }
 
-    clearClientNotes(clientId) {
+    clearClientNotesDetailed(clientId) {
         const session = this.sessions.get(clientId);
         if (!session) return [];
-        const notes = Array.from(session.activeNotes.keys());
+        const items = [];
+        for (const note of session.activeNotes.keys()) {
+            const nf = session.noteFloats ? session.noteFloats.get(note) : undefined;
+            items.push({
+                note,
+                noteFloat: Number.isFinite(nf) ? nf : parseFloat(note)
+            });
+        }
         session.activeNotes.clear();
-        return notes;
+        if (session.noteFloats) session.noteFloats.clear();
+        return items;
+    }
+
+    clearClientNotes(clientId) {
+        return this.clearClientNotesDetailed(clientId).map(item => item.note);
     }
 
     getActiveNotes(clientId) {

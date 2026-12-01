@@ -16,7 +16,7 @@ async function main() {
     const allowedOscHosts = allowOscArg ? allowOscArg.split(',').map(s => s.trim()).filter(Boolean) : [];
 
     let initialOut = null;
-    let initialIn = 'USB2.0-MIDI';
+    let initialIn = null;
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--in' && args[i + 1]) initialIn = args[++i];
         else if (args[i].startsWith('--in=')) initialIn = args[i].split('=')[1];
@@ -53,12 +53,24 @@ async function main() {
     console.log('   - Destino OSC por defecto: 127.0.0.1:57120 (SuperCollider)');
     console.log('   - Hot-Plug Watchdog:      ACTIVO (Reconexión automática USB en segundo plano)');
     console.log('\n[Comandos interactivos de consola]:');
-    console.log('   - [Alt + T / T]  Ver tabla TUI de mensajes MIDI');
-    console.log('   - [Alt + O / O]  Ver tabla TUI de datagramas OSC');
-    console.log('   - [D / Alt + D]  Gestor de Dispositivos MIDI (SuperCollider Style: in/out por índice)');
-    console.log('   - [Alt + P]      Pánico Global (All Notes Off multicanal)');
-    console.log('   - [Alt + B]      Conmutar Modo Bypass / Zero-Overhead');
-    console.log('   - [Ctrl + C]     Detener estación de forma segura\n');
+    console.log('   - [Alt + T]  Ver tabla TUI de mensajes MIDI');
+    console.log('   - [Alt + O]  Ver tabla TUI de datagramas OSC');
+    console.log('   - [Alt + D]  Gestor de Dispositivos MIDI (SuperCollider Style: in/out por índice)');
+    console.log('   - [Alt + P]  Pánico Global (All Notes Off multicanal)');
+    console.log('   - [Alt + B]  Conmutar Modo Bypass / Zero-Overhead');
+    console.log('   - [Ctrl + C] Detener estación de forma segura\n');
+
+    let isShuttingDown = false;
+    const shutdown = () => {
+        if (isShuttingDown) return;
+        isShuttingDown = true;
+        console.log('\n[CERRANDO] Deteniendo estación...');
+        try { app.close(); } catch (_) {}
+        setTimeout(() => process.exit(0), 60);
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
 
     let inDevicePrompt = false;
 
@@ -68,16 +80,21 @@ async function main() {
         process.stdin.setRawMode(false);
         app.printDeviceInventory();
 
-        console.log('Comandos: in <idx|nombre|off> | out <idx|nombre|off> | osc | midi | osc-target <ip> <puerto> | ls | enter para volver');
+        console.log('Comandos: in <idx|nombre|off> | out <idx|nombre|off> | osc | midi | panic | osc-target <ip> <puerto> | ls | enter para volver');
         const rl = readline.createInterface({
             input: process.stdin,
             output: process.stdout
         });
 
-        rl.on('SIGINT', () => {
-            console.log('\n[CERRANDO] Deteniendo estación...');
-            app.close();
-            process.exit(0);
+        rl.on('SIGINT', shutdown);
+        rl.on('close', () => {
+            inDevicePrompt = false;
+            if (process.stdin.isTTY && !isShuttingDown) {
+                try {
+                    process.stdin.setRawMode(true);
+                    process.stdin.resume();
+                } catch (_) {}
+            }
         });
 
         const promptUser = () => {
@@ -85,12 +102,7 @@ async function main() {
                 const trimmed = input.trim();
                 if (!trimmed || trimmed === 'q' || trimmed === 'exit') {
                     rl.close();
-                    inDevicePrompt = false;
-                    if (process.stdin.isTTY) {
-                        process.stdin.setRawMode(true);
-                        process.stdin.resume();
-                    }
-                    console.log('\n[Modo centinela en vivo reanudado. Presiona D para gestionar dispositivos]\n');
+                    console.log('\n[Modo centinela en vivo reanudado. Presiona Alt + D para gestionar dispositivos]\n');
                     return;
                 }
 
@@ -105,14 +117,21 @@ async function main() {
                         app.terminalMonitor.renderOscTable();
                     } else if (cmd === 'midi') {
                         app.terminalMonitor.renderTable();
+                    } else if (cmd === 'panic') {
+                        app.panic();
+                        console.log('>> [PÁNICO] All Notes Off ejecutado.');
                     } else if (cmd === 'osc-target') {
                         const [targetHost, targetPortStr] = parts.slice(1);
                         if (!targetHost || !targetPortStr) {
                             console.log('Uso: osc-target <host> <puerto> (ej. osc-target 127.0.0.1 57120)');
                         } else {
                             const p = parseInt(targetPortStr, 10);
-                            app.processor.addOscTarget(targetHost, p);
-                            console.log(`>> [OSC TARGET] Añadido destino UDP OSC: ${targetHost}:${p}`);
+                            if (!Number.isInteger(p) || p < 1 || p > 65535) {
+                                console.log(`Puerto inválido "${targetPortStr}". Debe ser un entero entre 1 y 65535.`);
+                            } else {
+                                app.processor.addOscTarget(targetHost, p);
+                                console.log(`>> [OSC TARGET] Añadido destino UDP OSC: ${targetHost}:${p}`);
+                            }
                         }
                     } else if (cmd === 'in') {
                         if (!arg) {
@@ -137,7 +156,7 @@ async function main() {
                             }
                         }
                     } else {
-                        console.log(`Comando no reconocido "${cmd}". Usa: in <idx|off>, out <idx|off>, osc, midi, osc-target, ls, o Enter para volver.`);
+                        console.log(`Comando no reconocido "${cmd}". Usa: in <idx|off>, out <idx|off>, osc, midi, panic, osc-target, ls, o Enter para volver.`);
                     }
                 } catch (err) {
                     console.error(`[ERROR] ${err.message}`);
@@ -158,22 +177,21 @@ async function main() {
             if (inDevicePrompt) return;
 
             if (key === '\u0003') { // Ctrl+C
-                console.log('\n[CERRANDO] Deteniendo estación...');
-                app.close();
-                process.exit(0);
+                shutdown();
+                return;
             }
 
-            // Detección de combinaciones Alt / Option (secuencias ESC + char y símbolos de Option en macOS)
-            // Alt+P: '\u001bp', '\u001bP', o 'π' / '∏' (según layout de macOS)
+            // Detección estricta de combinaciones Alt / Option (secuencias ESC + char y símbolos de Option en macOS)
+            // Alt+P: '\u001bp', '\u001bP', o 'π' / '∏'
             const isAltP = key === '\u001bp' || key === '\u001bP' || key === 'π' || key === '∏';
             // Alt+T: '\u001bt', '\u001bT', o '†' / 'ˇ'
-            const isAltT = key === 't' || key === 'T' || key === '\u001bt' || key === '\u001bT' || key === '†' || key === 'ˇ';
+            const isAltT = key === '\u001bt' || key === '\u001bT' || key === '†' || key === 'ˇ';
             // Alt+O: '\u001bo', '\u001bO', o 'ø' / 'Ø'
-            const isAltO = key === 'o' || key === 'O' || key === '\u001bo' || key === '\u001bO' || key === 'ø' || key === 'Ø';
+            const isAltO = key === '\u001bo' || key === '\u001bO' || key === 'ø' || key === 'Ø';
             // Alt+B: '\u001bb', '\u001bB', o '∫' / 'ı'
             const isAltB = key === '\u001bb' || key === '\u001bB' || key === '∫' || key === 'ı';
-            // D / Alt+D: 'd', 'D', '\u001bd', '\u001bD', o '∂'
-            const isDeviceCmd = key === 'd' || key === 'D' || key === '\u001bd' || key === '\u001bD' || key === '∂';
+            // Alt+D: '\u001bd', '\u001bD', o '∂'
+            const isDeviceCmd = key === '\u001bd' || key === '\u001bD' || key === '∂';
 
             if (isDeviceCmd) {
                 openDevicePrompt();

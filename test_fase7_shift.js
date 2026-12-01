@@ -105,6 +105,26 @@ async function runGate7Test() {
     assert.deepStrictEqual(engine.shiftBinding, { type: 'cc', channel: 1, index: 64 });
     console.log('  > MIDI Learn completado y asignado a CC 64: PASS');
 
+    // --- TEST 5B: CC CON FORMATO NATIVO DE MIDIROUTER (note/velocity) Y FLASH RELEASE ---
+    console.log('\n--- TEST 5B: Validación CC formato MidiRouter (note/velocity) + flash_release ---');
+    engine.setMode('flash');
+    engine.setMidiLearn(true, 'shift');
+    const routerCcLearn = engine.processHardwareInput({ event: 'cc', channel: 2, note: 67, velocity: 127 });
+    assert.strictEqual(routerCcLearn.consumed, true);
+    assert.strictEqual(routerCcLearn.learned, true);
+    assert.deepStrictEqual(engine.shiftBinding, { type: 'cc', channel: 2, index: 67 });
+
+    const reasons = [];
+    engine.onLayerChange((_newLayer, _prevLayer, reason) => reasons.push(reason));
+    const ccPress = engine.processHardwareInput({ event: 'cc', channel: 2, note: 67, velocity: 127 });
+    assert.strictEqual(ccPress.consumed, true);
+    assert.strictEqual(engine.activeLayer, 1);
+    const ccRelease = engine.processHardwareInput({ event: 'cc', channel: 2, note: 67, velocity: 0 });
+    assert.strictEqual(ccRelease.consumed, true);
+    assert.strictEqual(engine.activeLayer, 0);
+    assert.deepStrictEqual(reasons.slice(-2), ['flash_press', 'flash_release'], 'Flash release debe reportar reason flash_release');
+    console.log('  > CC MidiRouter Learn/Shift y flash_release verificados: PASS');
+
     // --- TEST 6: INTEGRACIÓN EN STREAMPROCESSOR ---
     console.log('\n--- TEST 6: Validación de Integración en StreamProcessor ---');
     const processor = new StreamProcessor();

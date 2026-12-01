@@ -37,14 +37,16 @@ class ShiftEngine {
      * Asigna manualmente el control que actúa como Shift.
      */
     setShiftBinding(binding) {
-        if (!binding || !binding.type || binding.channel === undefined || binding.index === undefined) {
+        if (!binding || typeof binding.type !== 'string' || binding.channel === undefined || binding.index === undefined) {
             throw new Error('ShiftBinding inválido. Debe incluir type ("note"|"cc"), channel y index.');
         }
-        this.shiftBinding = {
-            type: binding.type.toLowerCase(),
-            channel: parseInt(binding.channel, 10),
-            index: parseInt(binding.index, 10)
-        };
+        const type = binding.type.toLowerCase();
+        const channel = parseInt(binding.channel, 10);
+        const index = parseInt(binding.index, 10);
+        if ((type !== 'note' && type !== 'cc') || !Number.isInteger(channel) || channel < 1 || channel > 16 || !Number.isInteger(index) || index < 0 || index > 127) {
+            throw new Error('ShiftBinding inválido. type debe ser "note"|"cc", channel 1..16, index 0..127.');
+        }
+        this.shiftBinding = { type, channel, index };
     }
 
     /**
@@ -83,8 +85,15 @@ class ShiftEngine {
         if (!type) return { consumed: false, layer: this.activeLayer };
 
         const channel = msg.channel;
-        const index = (type === 'note') ? msg.note : msg.controller;
-        const value = (type === 'note') ? (msg.event === 'noteon' ? msg.velocity : 0) : msg.value;
+        const index = (type === 'note')
+            ? msg.note
+            : (msg.controller !== undefined ? msg.controller : msg.note);
+        const value = (type === 'note')
+            ? (msg.event === 'noteon' ? msg.velocity : 0)
+            : (msg.value !== undefined ? msg.value : msg.velocity);
+        if (!Number.isFinite(index) || !Number.isFinite(value)) {
+            return { consumed: false, layer: this.activeLayer };
+        }
 
         // 1. Fase MIDI Learn: capturar el primer botón o control activado
         if (this.isLearning && value > 0) {
@@ -122,7 +131,7 @@ class ShiftEngine {
             // Momentáneo: presionado pasa a Capa 1, liberado vuelve a Capa 0
             const targetLayer = isPressed ? 1 : 0;
             if (targetLayer !== this.activeLayer) {
-                this.switchLayer(targetLayer, 'flash_press');
+                this.switchLayer(targetLayer, isPressed ? 'flash_press' : 'flash_release');
             }
         } else if (this.mode === 'toggle') {
             // Conmutado: conmuta solo en el flanco ascendente (al presionar)

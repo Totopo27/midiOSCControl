@@ -83,6 +83,82 @@ async function testConcurrencyAudit() {
     assert.ok(avgPerEventUs < 5000, `La latencia media por evento (${avgPerEventUs} µs) debe ser menor a 5.0 ms`);
     console.log(`  -> 128 eventos procesados en ${totalMs.toFixed(3)} ms (Media interna por evento: ${avgPerEventUs.toFixed(2)} µs).`);
 
+    // --- TEST 5: Regresión Anti-Stuck y Integridad MIDI 14-bit / NaN / SysEx / VirtualProxy ---
+    console.log('\n[TEST 5] Verificando casos borde Anti-Stuck, PitchBend 14-bit, SysEx y VirtualProxy...');
+
+    // 5A. Note-On con velocidad 0 debe tratarse como Note-Off
+    processor.midiRouter.sendNoteOn(0, 60, 100);
+    assert.strictEqual(processor.midiRouter.activeNotes.size, 1);
+    processor.midiRouter.sendNoteOn(0, 60, 0);
+    assert.strictEqual(processor.midiRouter.activeNotes.size, 0, 'sendNoteOn(..., 0) debe limpiar activeNotes');
+
+    // 5B. Parámetros NaN no deben envenenar activeNotes
+    assert.throws(() => processor.midiRouter.sendNoteOn(0, NaN, 100), /NaN/);
+    assert.strictEqual(processor.midiRouter.activeNotes.size, 0, 'NaN no debe insertarse en activeNotes');
+
+    // 5C. PitchBend THRU 14-bit preserva 8192 (0x00, 0x40) sin truncar a 7-bit LSB
+    const pbCaptured = [];
+    const mockPbName = 'MockAuditPBOut';
+    JZZ.addMidiOut(mockPbName, JZZ.Widget({ _receive: (m) => pbCaptured.push(Array.from(m)) }));
+    await processor.midiRouter.openOutput(mockPbName);
+    processor.handleHardwareInput({
+        event: 'pitchbend',
+        channel: 1,
+        note: 0x00,
+        velocity: 0x40,
+        pitchBendValue: 8192,
+        description: 'Pitchbend 8192',
+        hex: 'E0 00 40',
+        source: 'MockPBIn',
+        timestamp: Date.now()
+    });
+    assert.ok(pbCaptured.some(b => b[0] === 0xE0 && b[1] === 0x00 && b[2] === 0x40), 'PitchBend 14-bit centrado (8192) debe preservar MSB=0x40');
+
+    // 5D. Mensaje vacío [] y SysEx [0xF0, 0x7E, 0xF7] no deben crashear
+    processor.virtualProxy.handleDawMessage([]);
+    processor.virtualProxy.handleDawMessage([0xF0, 0x7E, 0xF7]);
+
+    // 5E. VirtualProxy attach() idempotente, respeta routingMatrix y ShiftEngine, y panic usa activeNotesToDaw
+    const dawNotesReceived = [];
+    const mockDawListen = JZZ.Widget({ _receive: (m) => dawNotesReceived.push(Array.from(m)) });
+    const virtualOutPort = await JZZ().openMidiIn(processor.virtualProxy.outPortName);
+    virtualOutPort.connect(mockDawListen);
+
+    processor.virtualProxy.attach(processor);
+    processor.virtualProxy.attach(processor); // 2da llamada idempotente
+
+    processor.midiRouter.setRoutePermission('daw_virtual_proxy', 'in', false);
+    processor.handleHardwareInput({
+        event: 'noteon', channel: 1, note: 62, velocity: 90,
+        description: 'NOTEON 62', hex: '90 3E 5A', source: 'MockIn', timestamp: Date.now()
+    });
+    await new Promise(r => setTimeout(r, 40));
+    assert.strictEqual(dawNotesReceived.length, 0, 'daw_virtual_proxy.allowIn=false debe bloquear HW->DAW');
+
+    processor.midiRouter.setRoutePermission('daw_virtual_proxy', 'in', true);
+    processor.handleHardwareInput({
+        event: 'noteon', channel: 1, note: 62, velocity: 90,
+        description: 'NOTEON 62', hex: '90 3E 5A', source: 'MockIn', timestamp: Date.now()
+    });
+    await new Promise(r => setTimeout(r, 40));
+    assert.strictEqual(dawNotesReceived.length, 1, 'attach idempotente no debe duplicar eventos HW->DAW');
+    assert.strictEqual(processor.virtualProxy.activeNotesToDaw.size, 1, 'activeNotesToDaw debe rastrear notas HW->DAW');
+
+    // 5F. Pánico global limpia sesiones en SessionRegistry y activeNotesToDaw
+    processor.sessionRegistry.registerClient('audit-sess', { midiChannel: 3, oscPort: 57128 });
+    processor.dispatchNoteOn(2, 65, 100, { clientId: 'audit-sess', noteFloat: 65.5 });
+    assert.strictEqual(processor.sessionRegistry.getActiveNotes('audit-sess').length, 1);
+
+    processor.panic();
+    await new Promise(r => setTimeout(r, 40));
+    assert.strictEqual(processor.sessionRegistry.getActiveNotes('audit-sess').length, 0, 'panic() global debe limpiar notas de sesiones');
+    assert.strictEqual(processor.virtualProxy.activeNotesToDaw.size, 0, 'panic() debe limpiar activeNotesToDaw');
+    assert.ok(dawNotesReceived.some(b => b[0] === 0x80 && b[1] === 62), 'panic() debe emitir Note-Off hacia DAW para notas HW->DAW');
+
+    virtualOutPort.close();
+    try { JZZ.removeMidiOut(mockPbName); } catch (_) {}
+    console.log('  -> Anti-stuck, PitchBend 14-bit, SysEx, VirtualProxy y pánico de sesiones verificados.');
+
     // Cerrar recursos
     processor.close();
 

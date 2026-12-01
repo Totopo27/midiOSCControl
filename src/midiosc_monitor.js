@@ -128,21 +128,21 @@ class TerminalMonitor {
 
         console.log(` Estado: [ACTIVO]  |  Total Eventos: ${this.totalCount}  |  Note-On: ${this.noteOnCount}  |  Note-Off: ${this.noteOffCount}  |  Canales: [${Array.from(this.activeChannels).sort((a,b)=>a-b).join(', ')}]`);
         console.log('----------------------------------------------------------------------------------------');
-        console.log(' #ID  | HORA UTC    | ORIGEN/CLIENTE     | CH | NOTA | VEL | LATENCIA   | DESTINO');
+        console.log(' #ID  | HORA UTC    | ORIGEN/CLIENTE     | TIPO    | CH | NOTA | VEL | LATENCIA   | DESTINO');
         console.log('----------------------------------------------------------------------------------------');
 
         for (const r of this.history) {
             const idStr = String(r.id).padEnd(4);
             const timeStr = r.time.padEnd(11);
             const origStr = sanitizeTerminal(r.client || 'default').padEnd(18).slice(0, 18);
-            const typeStr = r.type.padEnd(7);
+            const typeStr = sanitizeTerminal(r.type).padEnd(7).slice(0, 7);
             const chStr = String(r.ch).padStart(2);
             const noteStr = String(r.note).padStart(4);
             const velStr = String(r.vel).padStart(3);
             const latStr = r.latencyUs.padStart(10);
             const targetStr = sanitizeTerminal(r.target);
 
-            console.log(` ${idStr} | ${timeStr} | ${origStr} | ${chStr} | ${noteStr} | ${velStr} | ${latStr} | ${targetStr}`);
+            console.log(` ${idStr} | ${timeStr} | ${origStr} | ${typeStr} | ${chStr} | ${noteStr} | ${velStr} | ${latStr} | ${targetStr}`);
         }
 
         console.log('========================================================================================');
@@ -210,6 +210,7 @@ class TerminalMonitor {
     clear() {
         this.history = [];
         this.oscHistory = [];
+        this.activeChannels.clear();
     }
 
     togglePause() {

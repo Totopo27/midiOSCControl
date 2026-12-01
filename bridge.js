@@ -20,7 +20,14 @@ async function main() {
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--in' && args[i + 1]) options.targetMidiIn = args[++i];
         if (args[i] === '--out' && args[i + 1]) options.targetMidiOut = args[++i];
-        if (args[i] === '--osc-port' && args[i + 1]) options.targetOscPort = parseInt(args[++i], 10);
+        if (args[i] === '--osc-port' && args[i + 1]) {
+            const parsedPort = parseInt(args[++i], 10);
+            if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+                console.error(`[ERROR] Puerto OSC inválido: "${args[i]}". Debe estar entre 1 y 65535.`);
+                process.exit(1);
+            }
+            options.targetOscPort = parsedPort;
+        }
         if (args[i] === '--osc-host' && args[i + 1]) options.targetOscHost = args[++i];
         if (args[i] === '--help' || args[i] === '-h') {
             console.log(`

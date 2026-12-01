@@ -25,7 +25,9 @@ class VirtualMidiProxy {
         this.widgetOut = null;
         
         this.dawListeners = [];
-        this.activeNotes = new Map(); // key: `${channel}_${note}` -> timestamp
+        this.activeNotes = new Map(); // DAW -> Proxy/HW: key `${channel}_${note}` -> timestamp
+        this.activeNotesToDaw = new Map(); // HW -> DAW: key `${channel}_${note}` -> timestamp
+        this._attachedProcessor = null;
         
         this.stats = {
             dawToHwCount: 0,
@@ -49,9 +51,9 @@ class VirtualMidiProxy {
         let driverType = 'none';
 
         if (platform === 'win32') {
-            // En Windows, buscar drivers de loopback instalados (loopMIDI, teevid, virtualMIDI)
+            // En Windows, buscar drivers de loopback instalados (loopMIDI, teVirtualMIDI, virtualMIDI)
             const winLoop = inputs.concat(outputs).some(name => 
-                name.includes('loopmidi') || name.includes('teevid') || name.includes('virtualmidi')
+                name.includes('loopmidi') || name.includes('tevirtualmidi') || name.includes('virtualmidi')
             );
             if (winLoop) {
                 driverFound = true;
@@ -141,17 +143,24 @@ class VirtualMidiProxy {
      * Procesa internamente un mensaje recibido desde el DAW.
      */
     handleDawMessage(msg) {
+        if (!msg || msg.length === 0) return;
+
         const tStart = process.hrtime.bigint();
         const statusByte = msg[0];
-        const channel = (statusByte & 0x0F) + 1; // 1-16
+        const isSystem = statusByte >= 0xF0;
+        const channel = isSystem ? null : (statusByte & 0x0F) + 1; // 1-16
         const command = statusByte >> 4;
         const data1 = msg[1];
         const data2 = msg[2] !== undefined ? msg[2] : 0;
 
         let eventName = 'raw';
         let description = `Raw 0x${statusByte.toString(16).toUpperCase()}`;
+        let pitchBendValue = undefined;
 
-        if (command === 0x9) {
+        if (isSystem) {
+            eventName = statusByte === 0xF0 ? 'sysex' : 'realtime';
+            description = `${eventName.toUpperCase()} 0x${statusByte.toString(16).toUpperCase()}`;
+        } else if (command === 0x9) {
             eventName = data2 > 0 ? 'noteon' : 'noteoff';
             description = `${eventName.toUpperCase()} ${data1} (Vel: ${data2})`;
             const noteKey = `${channel}_${data1}`;
@@ -169,15 +178,21 @@ class VirtualMidiProxy {
             eventName = 'cc';
             description = `CC ${data1} = ${data2}`;
             if (data1 === 123 || data1 === 120) {
-                // All notes off / All sound off
-                this.activeNotes.clear();
+                // All notes off / All sound off únicamente en este canal
+                const prefix = `${channel}_`;
+                for (const key of this.activeNotes.keys()) {
+                    if (key.startsWith(prefix)) {
+                        this.activeNotes.delete(key);
+                    }
+                }
             }
         } else if (command === 0xC) {
             eventName = 'program_change';
             description = `Program Change ${data1}`;
         } else if (command === 0xE) {
             eventName = 'pitchbend';
-            description = `Pitchbend ${data1 | (data2 << 7)}`;
+            pitchBendValue = (data1 & 0x7F) | ((data2 & 0x7F) << 7);
+            description = `Pitchbend ${pitchBendValue}`;
         }
 
         const hexBytes = Array.from(msg)
@@ -204,6 +219,7 @@ class VirtualMidiProxy {
             timestamp: Date.now(),
             durationUs: durationUs
         };
+        if (pitchBendValue !== undefined) parsed.pitchBendValue = pitchBendValue;
 
         for (const cb of this.dawListeners) {
             try {
@@ -222,16 +238,43 @@ class VirtualMidiProxy {
             throw new Error('VirtualMidiProxy no inicializado.');
         }
 
-        const ch = Math.max(0, Math.min(15, parseInt(channel, 10) - 1));
-        const n = Math.max(0, Math.min(127, parseInt(note, 10)));
-        const vel = Math.max(0, Math.min(127, parseInt(velocity, 10)));
+        const rawCh = parseInt(channel, 10);
+        const rawNote = parseInt(note, 10);
+        const rawVel = parseInt(velocity, 10);
+        if (!Number.isFinite(rawCh) || !Number.isFinite(rawNote) || !Number.isFinite(rawVel)) {
+            throw new Error('Parámetros MIDI inválidos para DAW (NaN)');
+        }
+
+        const ch = Math.max(0, Math.min(15, rawCh - 1));
+        const vel = Math.max(0, Math.min(127, rawVel));
+
+        if (command === 'pitchbend') {
+            const pb = Math.max(0, Math.min(16383, rawNote));
+            this.widgetOut.pitchBend(ch, pb);
+            this.stats.hwToDawCount++;
+            return {
+                event: command,
+                channel: ch + 1,
+                note: pb,
+                velocity: 0,
+                target: 'daw_external',
+                timestamp: Date.now()
+            };
+        }
+
+        const n = Math.max(0, Math.min(127, rawNote));
+        const noteKey = `${ch + 1}_${n}`;
 
         if (command === 'noteon' && vel > 0) {
+            this.activeNotesToDaw.set(noteKey, Date.now());
             this.widgetOut.noteOn(ch, n, vel);
         } else if (command === 'noteoff' || (command === 'noteon' && vel === 0)) {
+            this.activeNotesToDaw.delete(noteKey);
             this.widgetOut.noteOff(ch, n);
         } else if (command === 'cc') {
             this.widgetOut.control(ch, n, vel);
+        } else if (command === 'program_change') {
+            this.widgetOut.program(ch, n);
         }
 
         this.stats.hwToDawCount++;
@@ -250,7 +293,7 @@ class VirtualMidiProxy {
      * Reenvía un mensaje entrante de hardware directamente hacia el DAW.
      */
     forwardHardwareToDaw(hwMsg) {
-        if (!this.widgetOut) return;
+        if (!this.widgetOut || !hwMsg) return;
 
         if (hwMsg.event === 'noteon') {
             this.sendToDaw(hwMsg.channel, hwMsg.note, hwMsg.velocity, 'noteon');
@@ -258,6 +301,13 @@ class VirtualMidiProxy {
             this.sendToDaw(hwMsg.channel, hwMsg.note, 0, 'noteoff');
         } else if (hwMsg.event === 'cc') {
             this.sendToDaw(hwMsg.channel, hwMsg.note, hwMsg.velocity, 'cc');
+        } else if (hwMsg.event === 'program_change') {
+            this.sendToDaw(hwMsg.channel, hwMsg.note, 0, 'program_change');
+        } else if (hwMsg.event === 'pitchbend') {
+            const pb14 = hwMsg.pitchBendValue !== undefined
+                ? hwMsg.pitchBendValue
+                : ((hwMsg.note & 0x7F) | ((hwMsg.velocity & 0x7F) << 7));
+            this.sendToDaw(hwMsg.channel, pb14, 0, 'pitchbend');
         } else if (hwMsg.rawBytes) {
             this.widgetOut.send(hwMsg.rawBytes);
             this.stats.hwToDawCount++;
@@ -265,23 +315,25 @@ class VirtualMidiProxy {
     }
 
     /**
-     * Enlaza el proxy bidireccionalmente con el StreamProcessor y su Router.
+     * Enlaza el proxy bidireccionalmente con el StreamProcessor (idempotente).
+     * El reenvío HW -> DAW ocurre dentro de StreamProcessor.handleHardwareInput tras validar ruteo y ShiftEngine.
      */
     attach(processor) {
         if (!processor) throw new Error('Se requiere una instancia de StreamProcessor.');
+        if (this._attachedProcessor === processor) return true;
+        this._attachedProcessor = processor;
         
-        // 1. Escuchar lo que el DAW envía al proxy -> inyectarlo al procesador para que llegue al Hardware y OSC
+        // Escuchar lo que el DAW envía al proxy -> inyectarlo al procesador para que llegue al Hardware y OSC
         this.onDawInput((dawMsg) => {
             if (dawMsg.event === 'noteon') {
                 processor.dispatchFromVirtualProxy(dawMsg.channel, dawMsg.note, dawMsg.velocity, dawMsg);
             } else if (dawMsg.event === 'noteoff') {
                 processor.dispatchFromVirtualProxy(dawMsg.channel, dawMsg.note, 0, dawMsg);
+            } else if (dawMsg.event === 'cc' || dawMsg.event === 'program_change') {
+                processor.dispatchFromVirtualProxy(dawMsg.channel, dawMsg.note, dawMsg.velocity, dawMsg);
+            } else if (dawMsg.event === 'pitchbend') {
+                processor.dispatchFromVirtualProxy(dawMsg.channel, dawMsg.pitchBendValue, 0, dawMsg);
             }
-        });
-
-        // 2. Escuchar lo que el hardware físico recibe -> reenviarlo al DAW a través del proxy
-        processor.midiRouter.onMidiInput((hwMsg) => {
-            this.forwardHardwareToDaw(hwMsg);
         });
 
         return true;
@@ -291,14 +343,19 @@ class VirtualMidiProxy {
      * Rutina de pánico: All Notes Off hacia el DAW y limpieza de estado.
      */
     panic() {
-        if (!this.widgetOut) return;
+        if (!this.widgetOut) {
+            this.activeNotesToDaw.clear();
+            this.activeNotes.clear();
+            return;
+        }
 
-        for (const [key] of this.activeNotes) {
+        for (const [key] of this.activeNotesToDaw) {
             const [ch, n] = key.split('_').map(Number);
             try {
                 this.widgetOut.noteOff(ch - 1, n);
             } catch (_) {}
         }
+        this.activeNotesToDaw.clear();
         this.activeNotes.clear();
 
         for (let ch = 0; ch < 16; ch++) {
@@ -323,15 +380,19 @@ class VirtualMidiProxy {
         return {
             platform: this.platform,
             mode: this.mode,
+            transport: 'in_process_jzz_widget',
             inPortName: this.inPortName,
             outPortName: this.outPortName,
             activeNotesCount: this.activeNotes.size,
+            activeNotesToDawCount: this.activeNotesToDaw.size,
             stats: { ...this.stats }
         };
     }
 
-    close() {
-        this.panic();
+    close(skipPanic = false) {
+        if (!skipPanic) {
+            this.panic();
+        }
         if (this.inPortName) {
             try { JZZ.removeMidiOut(this.inPortName); } catch (_) {}
         }

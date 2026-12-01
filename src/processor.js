@@ -24,6 +24,7 @@ class StreamProcessor {
         });
         this.oscTargets = []; // [{ host, port, pathPrefix }]
         this.listeners = [];  // Callbacks para observadores (monitor / UI)
+        this._isClosed = false;
 
         // Configurar re-emisión física del buffer al alternar de capa
         this.shiftEngine.onHardwareEmit((items) => {
@@ -49,27 +50,35 @@ class StreamProcessor {
     }
 
     handleShiftHardwareEmit(items) {
-        // Enviar ráfaga directa de mensajes al hardware sin demoras
+        if (!this.midiRouter.activeOutput || !this.midiRouter.isRouteAllowed('hardware', 'hardware')) {
+            return;
+        }
+        // Enviar ráfaga directa de mensajes LED al hardware sin contaminar activeNotes
         for (let i = 0; i < items.length; i++) {
             const item = items[i];
             try {
+                const ch = parseInt(item.channel, 10) - 1;
+                const idx = parseInt(item.index, 10);
+                const val = parseInt(item.value, 10);
+                if (!Number.isFinite(ch) || !Number.isFinite(idx) || !Number.isFinite(val)) continue;
+                const safeCh = Math.max(0, Math.min(15, ch));
+                const safeIdx = Math.max(0, Math.min(127, idx));
+                const safeVal = Math.max(0, Math.min(127, val));
                 if (item.type === 'note') {
-                    if (item.value > 0) {
-                        this.midiRouter.sendNoteOn(item.channel - 1, item.index, item.value);
+                    if (safeVal > 0) {
+                        this.midiRouter.activeOutput.noteOn(safeCh, safeIdx, safeVal);
                     } else {
-                        this.midiRouter.sendNoteOff(item.channel - 1, item.index);
+                        this.midiRouter.activeOutput.noteOff(safeCh, safeIdx);
                     }
                 } else if (item.type === 'cc') {
-                    // Si el router implementa sendCC
-                    if (typeof this.midiRouter.sendCC === 'function') {
-                        this.midiRouter.sendCC(item.channel - 1, item.index, item.value);
-                    }
+                    this.midiRouter.activeOutput.control(safeCh, safeIdx, safeVal);
                 }
             } catch (_) {}
         }
     }
 
     handleHardwareInput(msg) {
+        if (!msg) return;
         // Verificar si la entrada desde hardware está permitida
         if (!this.midiRouter.isRouteAllowed('hardware', 'system')) {
             return;
@@ -109,6 +118,13 @@ class StreamProcessor {
         };
         this.notify(telemetry);
 
+        // Reenvío hacia Virtual Proxy (DAW) respetando ShiftEngine y matriz de ruteo
+        if (this.virtualProxy && this.virtualProxy.widgetOut && this.midiRouter.isRouteAllowed('hardware', 'daw_virtual_proxy')) {
+            try {
+                this.virtualProxy.forwardHardwareToDaw(msg);
+            } catch (_) {}
+        }
+
         // Thru / Reenvío automático a la salida física activa (MIDI THRU / BRIDGE COMPLETO)
         if (this.midiRouter.activeOutput && this.midiRouter.isRouteAllowed('hardware', 'hardware')) {
             try {
@@ -123,7 +139,10 @@ class StreamProcessor {
                 } else if (msg.event === 'program_change') {
                     outResult = this.midiRouter.sendProgramChange(ch0, msg.note);
                 } else if (msg.event === 'pitchbend') {
-                    outResult = this.midiRouter.sendPitchBend(ch0, msg.note);
+                    const pb14 = msg.pitchBendValue !== undefined
+                        ? msg.pitchBendValue
+                        : ((msg.note & 0x7F) | ((msg.velocity & 0x7F) << 7));
+                    outResult = this.midiRouter.sendPitchBend(ch0, pb14);
                 } else if (msg.rawBytes) {
                     outResult = this.midiRouter.sendRaw(msg.rawBytes);
                 }
@@ -147,8 +166,8 @@ class StreamProcessor {
             } catch (_) {}
         }
 
-        // Si es NoteOn/NoteOff del pedal, reenviarlo a OSC si OSC está activo
-        if (msg.event === 'noteon' || msg.event === 'noteoff') {
+        // Si es NoteOn/NoteOff del hardware, reenviarlo a OSC si hay destinos y OSC está permitido
+        if ((msg.event === 'noteon' || msg.event === 'noteoff') && this.oscTargets.length > 0 && this.midiRouter.isRouteAllowed('hardware', 'osc')) {
             const velFloat = msg.event === 'noteon' ? parseFloat(msg.velocity) : 0.0;
             const noteFloat = parseFloat(msg.note);
             const oscBuffer = encodeOSCMessage('/mnote', 'ff', [noteFloat, velFloat]);
@@ -163,7 +182,7 @@ class StreamProcessor {
                 path: '/mnote',
                 types: ',ff',
                 args: `[${noteFloat.toFixed(2)}, ${velFloat.toFixed(1)}]`,
-                target: `${this.oscTargets[0]?.host || '127.0.0.1'}:${this.oscTargets[0]?.port || 57120}`,
+                target: `${this.oscTargets[0].host}:${this.oscTargets[0].port}`,
                 durationUs: 0.1,
                 timestamp: Date.now()
             });
@@ -178,7 +197,12 @@ class StreamProcessor {
     }
 
     addOscTarget(host = '127.0.0.1', port = 57120, pathPrefix = '/mnote') {
-        this.oscTargets.push({ host, port, pathPrefix });
+        const cleanHost = typeof host === 'string' ? host.trim() : '';
+        const cleanPort = Number(port);
+        if (!cleanHost || !Number.isInteger(cleanPort) || cleanPort < 1 || cleanPort > 65535) {
+            throw new Error(`Destino OSC inválido: ${host}:${port}`);
+        }
+        this.oscTargets.push({ host: cleanHost, port: cleanPort, pathPrefix });
     }
 
     subscribe(listener) {
@@ -198,16 +222,23 @@ class StreamProcessor {
     }
 
     dispatchNoteOn(channel, note, velocity = 127, extraPayload = {}) {
+        if (Number(velocity) === 0) {
+            return this.dispatchNoteOff(channel, note, extraPayload);
+        }
+
         const startTime = process.hrtime.bigint();
         const clientId = extraPayload.clientId || null;
         let effectiveChannel = channel;
         let sourceRoute = extraPayload.source_route || extraPayload.appId || 'app_a';
 
+        const parsedNF = extraPayload.noteFloat !== undefined ? Number(extraPayload.noteFloat) : NaN;
+        const noteFloat = Number.isFinite(parsedNF) ? parsedNF : parseFloat(note);
+
         // Si el cliente está registrado en SessionRegistry, aplicar su canal forzado
         if (clientId && this.sessionRegistry.hasClient(clientId)) {
             const session = this.sessionRegistry.getClient(clientId);
             effectiveChannel = session.zeroIndexedChannel;
-            this.sessionRegistry.recordNoteOn(clientId, note);
+            this.sessionRegistry.recordNoteOn(clientId, note, noteFloat);
             if (this.midiRouter.hasRouteTarget(clientId)) {
                 sourceRoute = clientId;
             }
@@ -227,7 +258,6 @@ class StreamProcessor {
 
         // 2. Rama B: Envío OSC UDP en paralelo
         let oscDelivered = false;
-        const noteFloat = extraPayload.noteFloat !== undefined ? extraPayload.noteFloat : parseFloat(note);
         const velFloat = parseFloat(velocity);
 
         if (this.midiRouter.isRouteAllowed(sourceRoute, 'osc')) {
@@ -238,7 +268,7 @@ class StreamProcessor {
                 const oscBuffer = encodeOSCMessage(oscPath.startsWith('/') ? oscPath : '/' + oscPath, 'ff', [noteFloat, velFloat]);
                 this._sendUdp(oscBuffer, session.oscPort, session.oscHost);
                 oscDelivered = true;
-            } else {
+            } else if (this.oscTargets.length > 0) {
                 const oscBuffer = encodeOSCMessage('/mnote', 'ff', [noteFloat, velFloat]);
                 for (let i = 0; i < this.oscTargets.length; i++) {
                     const target = this.oscTargets[i];
@@ -321,7 +351,8 @@ class StreamProcessor {
 
         // 2. Rama B: Envío OSC UDP en paralelo (velocidad 0.0)
         let oscDelivered = false;
-        const noteFloat = extraPayload.noteFloat !== undefined ? extraPayload.noteFloat : parseFloat(note);
+        const parsedNF = extraPayload.noteFloat !== undefined ? Number(extraPayload.noteFloat) : NaN;
+        const noteFloat = Number.isFinite(parsedNF) ? parsedNF : parseFloat(note);
 
         if (this.midiRouter.isRouteAllowed(sourceRoute, 'osc')) {
             const session = clientId ? this.sessionRegistry.getClient(clientId) : null;
@@ -330,7 +361,7 @@ class StreamProcessor {
                 const oscBuffer = encodeOSCMessage(oscPath.startsWith('/') ? oscPath : '/' + oscPath, 'ff', [noteFloat, 0.0]);
                 this._sendUdp(oscBuffer, session.oscPort, session.oscHost);
                 oscDelivered = true;
-            } else {
+            } else if (this.oscTargets.length > 0) {
                 const oscBuffer = encodeOSCMessage('/mnote', 'ff', [noteFloat, 0.0]);
                 for (let i = 0; i < this.oscTargets.length; i++) {
                     const target = this.oscTargets[i];
@@ -390,25 +421,33 @@ class StreamProcessor {
         }
         const session = this.sessionRegistry.getClient(clientId);
         const channel = session.zeroIndexedChannel;
-        const notesToTurnOff = this.sessionRegistry.clearClientNotes(clientId);
+        const itemsToTurnOff = this.sessionRegistry.clearClientNotesDetailed(clientId);
 
-        for (const note of notesToTurnOff) {
+        for (const item of itemsToTurnOff) {
             try {
-                this.midiRouter.sendNoteOff(channel, note);
+                this.midiRouter.sendNoteOff(channel, item.note);
             } catch (_) {}
 
-            // Notificar OSC apagado
+            // Notificar OSC apagado preservando noteFloat microtonal original
             try {
                 const oscPath = (session.oscPrefix || '') + '/mnote';
-                const oscBuffer = encodeOSCMessage(oscPath.startsWith('/') ? oscPath : '/' + oscPath, 'ff', [parseFloat(note), 0.0]);
+                const oscBuffer = encodeOSCMessage(oscPath.startsWith('/') ? oscPath : '/' + oscPath, 'ff', [item.noteFloat, 0.0]);
+                this._sendUdp(oscBuffer, session.oscPort, session.oscHost);
+            } catch (_) {}
+        }
+
+        if (itemsToTurnOff.length === 0) {
+            try {
+                const allOffPath = (session.oscPrefix || '') + '/allnotesoff';
+                const oscBuffer = encodeOSCMessage(allOffPath.startsWith('/') ? allOffPath : '/' + allOffPath, '', []);
                 this._sendUdp(oscBuffer, session.oscPort, session.oscHost);
             } catch (_) {}
         }
 
         return {
             clientId,
-            cleared: notesToTurnOff.length,
-            notes: notesToTurnOff
+            cleared: itemsToTurnOff.length,
+            notes: itemsToTurnOff.map(i => i.note)
         };
     }
 
@@ -438,6 +477,21 @@ class StreamProcessor {
     }
 
     dispatchFromVirtualProxy(channel, note, velocity = 127, extraPayload = {}) {
+        const evt = extraPayload.event;
+        if (evt === 'cc' || evt === 'program_change' || evt === 'pitchbend') {
+            if (this.midiRouter.activeOutput && this.midiRouter.isRouteAllowed('daw_virtual_proxy', 'hardware')) {
+                const ch0 = Math.max(0, Math.min(15, parseInt(channel, 10) - 1));
+                try {
+                    if (evt === 'cc') return this.midiRouter.sendCC(ch0, note, velocity);
+                    if (evt === 'program_change') return this.midiRouter.sendProgramChange(ch0, note);
+                    if (evt === 'pitchbend') return this.midiRouter.sendPitchBend(ch0, note);
+                } catch (e) {
+                    return { error: e.message };
+                }
+            }
+            return { status: 'blocked_by_routing_matrix' };
+        }
+
         const payload = {
             ...extraPayload,
             source_route: 'daw_virtual_proxy'
@@ -514,21 +568,49 @@ class StreamProcessor {
         if (this.virtualProxy) {
             try { this.virtualProxy.panic(); } catch (_) {}
         }
-        // Disparar /allnotesoff por OSC
+
+        const sentAllOff = new Set();
+        const sessions = this.sessionRegistry.listSessions();
+        for (const s of sessions) {
+            const res = this.panicClient(s.clientId);
+            const allOffPath = (s.oscPrefix || '') + '/allnotesoff';
+            const cleanPath = allOffPath.startsWith('/') ? allOffPath : '/' + allOffPath;
+            const key = `${s.oscHost}:${s.oscPort}:${cleanPath}`;
+            if (res.cleared === 0) {
+                sentAllOff.add(key);
+            } else if (!sentAllOff.has(key)) {
+                sentAllOff.add(key);
+                try {
+                    const buf = encodeOSCMessage(cleanPath, '', []);
+                    this._sendUdp(buf, s.oscPort, s.oscHost);
+                } catch (_) {}
+            }
+        }
+
+        // Disparar /allnotesoff por OSC a destinos globales (sin duplicar si ya se envió)
         const oscBuffer = encodeOSCMessage('/allnotesoff', '', []);
         for (let i = 0; i < this.oscTargets.length; i++) {
             const target = this.oscTargets[i];
-            this._sendUdp(oscBuffer, target.port, target.host);
+            const key = `${target.host}:${target.port}:/allnotesoff`;
+            if (!sentAllOff.has(key)) {
+                sentAllOff.add(key);
+                this._sendUdp(oscBuffer, target.port, target.host);
+            }
         }
     }
 
     close() {
+        if (this._isClosed) return;
+        this._isClosed = true;
         this.panic();
         if (this.virtualProxy) {
-            try { this.virtualProxy.close(); } catch (_) {}
+            try { this.virtualProxy.close(true); } catch (_) {}
         }
-        this.midiRouter.close();
-        try { this.udpClient.close(); } catch (e) {}
+        this.midiRouter.close(true);
+        const closeTimer = setTimeout(() => {
+            try { this.udpClient.close(); } catch (_) {}
+        }, 25);
+        if (typeof closeTimer.unref === 'function') closeTimer.unref();
     }
 }
 
