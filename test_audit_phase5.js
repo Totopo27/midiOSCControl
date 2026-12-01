@@ -15,46 +15,98 @@ async function testSupplyChainAndSecretsAudit() {
     console.log('   TEST AUDITORÍA FASE 5: SUPPLY CHAIN, SECRETS & GIT HYGIENE   ');
     console.log('================================================================\n');
 
-    // --- TEST 1: Auditoría de vulnerabilidades en npm ---
-    console.log('[TEST 1] Ejecutando npm audit en dependencias de producción...');
+    // --- TEST 1: Auditoría de vulnerabilidades en npm, lockfiles y wiring de suite ---
+    console.log('[TEST 1] Ejecutando npm audit e inspeccionando lockfiles y scripts de test...');
     try {
         const auditOutput = execSync('npm audit --json', { encoding: 'utf-8' });
         const auditJson = JSON.parse(auditOutput);
         const vulns = auditJson.metadata?.vulnerabilities || {};
         assert.strictEqual((vulns.critical || 0) + (vulns.high || 0), 0, 'No debe haber vulnerabilidades críticas o altas');
-        console.log('  -> npm audit: 0 vulnerabilidades críticas o altas.');
+        console.log(`  -> npm audit: critical=${vulns.critical || 0}, high=${vulns.high || 0}, moderate=${vulns.moderate || 0}, low=${vulns.low || 0}.`);
     } catch (err) {
         // Si npm audit falla con exit code no cero pero no hay críticas, parsear output
         if (err.stdout) {
             const auditJson = JSON.parse(err.stdout);
             const vulns = auditJson.metadata?.vulnerabilities || {};
             assert.strictEqual((vulns.critical || 0) + (vulns.high || 0), 0, 'No debe haber vulnerabilidades críticas o altas');
-            console.log('  -> npm audit: 0 vulnerabilidades críticas o altas detectadas.');
+            console.log(`  -> npm audit: critical=${vulns.critical || 0}, high=${vulns.high || 0}, moderate=${vulns.moderate || 0}, low=${vulns.low || 0}.`);
         } else {
             throw err;
         }
     }
 
-    // --- TEST 2: Verificación de patrones sensibles en .gitignore ---
-    console.log('[TEST 2] Verificando reglas de exclusión en .gitignore...');
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf-8'));
+    const testScript = (pkgJson.scripts && pkgJson.scripts.test) || '';
+    const requiredSuiteEntries = [
+        'test_regression_watchdog.js',
+        'test_audit_phase1.js',
+        'test_audit_phase2.js',
+        'test_audit_phase3.js',
+        'test_audit_phase4.js',
+        'test_audit_phase5.js'
+    ];
+    for (const entry of requiredSuiteEntries) {
+        assert.ok(testScript.includes(entry), `package.json scripts.test debe incluir ${entry}`);
+    }
+
+    const pkgLockPath = path.join(__dirname, 'package-lock.json');
+    assert.ok(fs.existsSync(pkgLockPath), 'Debe existir package-lock.json');
+    const lockJson = JSON.parse(fs.readFileSync(pkgLockPath, 'utf-8'));
+    assert.ok((lockJson.lockfileVersion || 0) >= 3, 'package-lock.json debe usar lockfileVersion >= 3');
+    assert.strictEqual(lockJson.name, pkgJson.name, 'package-lock.json root name debe coincidir con package.json');
+    assert.strictEqual(lockJson.packages?.['']?.name, pkgJson.name, 'package-lock.json packages[""].name debe coincidir con package.json');
+
+    const cargoLockPath = path.join(__dirname, 'src-tauri', 'Cargo.lock');
+    assert.ok(fs.existsSync(cargoLockPath) && fs.statSync(cargoLockPath).size > 0, 'Debe existir src-tauri/Cargo.lock no vacío');
+    const cargoTomlContent = fs.readFileSync(path.join(__dirname, 'src-tauri', 'Cargo.toml'), 'utf-8');
+    assert.strictEqual(cargoTomlContent.includes('authors = ["you"]'), false, 'src-tauri/Cargo.toml no debe conservar authors plantilla');
+    assert.strictEqual(cargoTomlContent.includes('description = "A Tauri App"'), false, 'src-tauri/Cargo.toml no debe conservar description plantilla');
+    console.log('  -> Lockfiles (npm + Cargo) y cableado de suite completos.');
+
+    // --- TEST 2: Verificación de patrones sensibles y sintaxis en .gitignore ---
+    console.log('[TEST 2] Verificando reglas de exclusión y sintaxis en .gitignore...');
     const gitignoreContent = fs.readFileSync(path.join(__dirname, '.gitignore'), 'utf-8');
-    assert.ok(gitignoreContent.includes('.env'), '.gitignore debe excluir archivos .env');
-    assert.ok(gitignoreContent.includes('node_modules/'), '.gitignore debe excluir node_modules');
-    assert.ok(gitignoreContent.includes('src-tauri/target/'), '.gitignore debe excluir target de Tauri');
+    const requiredIgnorePatterns = ['.env', '.env.*', '*.pem', '*.key', '*.pfx', '*.p12', 'node_modules/', 'src-tauri/target/'];
+    for (const pat of requiredIgnorePatterns) {
+        assert.ok(gitignoreContent.includes(pat), `.gitignore debe excluir ${pat}`);
+    }
+    assert.strictEqual(/^".*"$/m.test(gitignoreContent), false, '.gitignore no debe contener líneas entrecomilladas inválidas');
     console.log('  -> .gitignore validado con reglas de exclusión de secretos y binarios.');
 
-    // --- TEST 3: Escaneo de secretos en código fuente (Private Keys, API Keys) ---
-    console.log('[TEST 3] Escaneando código fuente ante posibles claves privadas o secretos...');
-    const srcFiles = fs.readdirSync(path.join(__dirname, 'src')).map(f => path.join(__dirname, 'src', f));
-    const secretRegex = /-----BEGIN (RSA |EC )?PRIVATE KEY-----|sk-[a-zA-Z0-9]{20,}/;
-    
-    for (const file of srcFiles) {
-        if (fs.statSync(file).isFile()) {
-            const content = fs.readFileSync(file, 'utf-8');
-            assert.strictEqual(secretRegex.test(content), false, `El archivo ${file} no debe contener secretos o private keys`);
+    // --- TEST 3: Escaneo ampliado de secretos y rutas locales personales ---
+    console.log('[TEST 3] Escaneando código fuente, HTML, Tauri y scripts ante secretos o fugas de rutas locales...');
+    const filesToScan = [];
+    for (const dirName of ['src', path.join('src-tauri', 'src')]) {
+        const dirPath = path.join(__dirname, dirName);
+        if (fs.existsSync(dirPath)) {
+            for (const f of fs.readdirSync(dirPath)) {
+                const full = path.join(dirPath, f);
+                if (fs.statSync(full).isFile()) filesToScan.push(full);
+            }
         }
     }
-    console.log('  -> Cero claves privadas o tokens hardcodeados en src/.');
+    for (const relFile of [
+        'start.js',
+        'bridge.js',
+        'midiosc_monitor.html',
+        path.join('dist', 'index.html'),
+        'midi_shortcut_studio.html',
+        'process_videos.py',
+        'Porpuesta Plan de Arquitectura y Flujo de Trabajo Hexgrid Microtonal.txt'
+    ]) {
+        const full = path.join(__dirname, relFile);
+        if (fs.existsSync(full)) filesToScan.push(full);
+    }
+
+    const secretRegex = /-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|\bsk-[a-zA-Z0-9]{20,}\b|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bAKIA[0-9A-Z]{16}\b/;
+    const machinePathRegex = /D:\\huggingface_cache|\/Users\/byron\/|192\.168\.100\.56/;
+
+    for (const file of filesToScan) {
+        const content = fs.readFileSync(file, 'utf-8');
+        assert.strictEqual(secretRegex.test(content), false, `El archivo ${file} no debe contener secretos o private keys`);
+        assert.strictEqual(machinePathRegex.test(content), false, `El archivo ${file} no debe contener rutas personales o IP local fija`);
+    }
+    console.log(`  -> Cero secretos o rutas locales filtradas en ${filesToScan.length} archivos escaneados.`);
 
     console.log('\n================================================================');
     console.log('>> AUDITORÍA FASE 5: 100% PASS (APROBADO)');

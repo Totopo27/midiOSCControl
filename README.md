@@ -84,14 +84,14 @@ Entorno de escritorio enfocado en mapeo y gestión de hardware. Detecta inventar
 ### 1. Instalación de dependencias
 
 ```bash
-git clone https://github.com/Totopo27/midiControl.git
-cd midiControl
+git clone https://github.com/Totopo27/midiOSCControl.git
+cd midiOSCControl
 npm install
 ```
 
 ### 2. Batería de pruebas y compuertas técnicas
 
-Antes de tocar en vivo, ejecuta las 9 compuertas automatizadas para comprobar latencias de hardware, ausencia de notas colgadas y aislamiento de drivers:
+Antes de tocar en vivo, ejecuta la batería completa de pruebas y compuertas de auditoría automatizadas para comprobar latencias de hardware, reconexión hot-plug, ausencia de notas colgadas y endurecimiento de seguridad:
 
 ```bash
 npm test
@@ -112,11 +112,13 @@ Abre la interfaz gráfica en navegador (`http://localhost:3000`) con vistas MIDI
 
 Al correr en terminal interactiva, la consola expone comandos de teclado con modificador de seguridad para evitar disparos accidentales durante la interpretación:
 - **`Alt + P`** (u `Option + P` en macOS): **Pánico Global** (`All Notes Off` inmediato en todos los canales y voces registradas).
-- **`Alt + T`** (u `Option + T` en macOS): Imprime en consola la tabla de telemetría TUI en tiempo real.
+- **`Alt + T`** (u `Option + T` en macOS): Imprime en consola la tabla de telemetría MIDI TUI en tiempo real.
+- **`Alt + O`** (u `Option + O` en macOS): Imprime en consola la tabla de telemetría OSC TUI en tiempo real.
 - **`Alt + B`** (u `Option + B` en macOS): Alterna el **Modo Bypass / Zero-Overhead** para silenciar la telemetría web y destinar el 100% de los ciclos al audio.
+- **`Alt + D`** (u `Option + D` en macOS): Abre el menú interactivo de consola (`in`, `out`, `osc`, `midi`, `panic`, `osc-target`, `ls`).
 - **`Ctrl + C`**: Cierre ordenado y apagado seguro de la estación.
 
-*(Nota: Se utiliza `Alt` en lugar de teclas individuales para que un roce accidental del teclado en el escenario nunca silencie un show).*
+*(Nota: Se utiliza `Alt` en lugar de teclas individuales para que un roce accidental del teclado en el escenario nunca silencie un show. La app de escritorio Tauri v2 mediante `npm run tauri:dev` o `npm run tauri:build` se conecta a este motor local Node.js).*
 
 #### Opción B: Modo Live Bridge (Enlace Transparente / Cero Interfaz)
 ```bash
@@ -146,11 +148,12 @@ Corre como un puente de escenario en segundo plano o consola:
 | **Gate 8** | Virtual Loopback Proxy | Intermediación bidireccional DAW <-> Hardware sin colisión | Flujo bidireccional 100% íntegro; 0 notas pegadas | **PASS** |
 | **E2E** | Integración Teclados-Wilson | Flujo completo WebSocket iPad -> midiControl -> Hardware/OSC | Acordes EDO-53 procesados sin latencia | **PASS** |
 | **Live Bridge** | Daemon & Hot-Plug Watchdog | Operación autónoma sin HTTP; auto-reconexión y pánico | Proxy activo, watchdog en ciclo y pánico limpio | **PASS** |
+| **Watchdog** | Reconexión USB Hot-Plug | Recuperación automática ante desconexión y reconexión física | Purga de handle obsoleto y re-enganche determinista (`test_regression_watchdog.js`) | **PASS** |
 | **Audit F1** | Seguridad Red & OSC | Path traversal bloqueado con 403, WS robusto, OSC pad4 | Blindaje verificado ante NaN/null y aislamiento de ruteo | **PASS** |
 | **Audit F2** | Estado MIDI & Anti-Stuck | Cero notas pegadas, purga en pánico físico y virtual | 64 voces rastreadas; purga a 0 en hardware y DAW | **PASS** |
-| **Audit F3** | Frontend DOM & Anti-XSS | Erradicación total de `innerHTML` en streams y tablas | DOM API seguro (`textContent`) y buffer circular (100 filas) | **PASS** |
-| **Audit F4** | Desktop & Tauri v2 Hardening | CSP estricto configurado, mínimo privilegio IPC | `default-src 'self'`, WS local explícito, zero unwrap | **PASS** |
-| **Audit F5** | Cadena de Suministro & Secretos | Cero vulnerabilidades en dependencias y `.gitignore` | `npm audit` limpio (0 vulns), exclusión de `.env` y keys | **PASS** |
+| **Audit F3** | Frontend DOM & Anti-XSS | Cero `innerHTML`, cero `on*=` en línea ni CDNs externas | DOM API seguro (`textContent`), buffer circular (100 filas) y UI unificada | **PASS** |
+| **Audit F4** | Desktop & Tauri v2 Hardening | CSP estricto sin `wss:` wildcard ni artefactos obsoletos | `default-src 'self'`, WS/HTTP explícito (`127.0.0.1` / `localhost`), zero unwrap | **PASS** |
+| **Audit F5** | Cadena de Suministro & Secretos | Cero vulnerabilidades en dependencias, lockfiles y `.gitignore` | `npm audit` limpio, lockfiles sincronizados, exclusión de claves y rutas personales | **PASS** |
 
 ---
 

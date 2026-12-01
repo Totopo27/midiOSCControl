@@ -2,14 +2,14 @@ Solicitud de diseño de Plan de Arquitectura y Flujo de Trabajo
 
 Explicación previa:
 
-Tal y como se especifica en el respectivo README.md, el proyecto /Users/byron/Documents/tecladosXen/wilson-t41-hex-keyboard-main/hexgrid-workspace levanta en terminal con la serie de comandos:
+Tal y como se especifica en el respectivo README.md, el proyecto <ruta/a/hexgrid-workspace> levanta en terminal con la serie de comandos:
 `cd ruta/a/hexgrid-workspace`
 python3 -m http.server
 
 y luego, 
 `cd ruta/a/hexgrid-workspace`
 `./run_bridge_mac.sh`
-Una vez arrancados estos procesos, si el iPad está conectada a la misma red Wi-Fi, solamente se ingresa en un navegador web del iPad la dirección http://192.168.100.56:3000 (o la que indique la terminal). Una vez abierta la aplicación web, dentro del teclado Wilson respectivo se debe indicar, en el panel OSC Connection, la target IP, que corresponde a 192.168.100.56 en el ejemplo actual. Esto permite accionar notas en cualquier aplicación o sintetizador de la computadora que escuche el envío de datos OSC desde el iPad (por ejemplo, SuperCollider).
+Una vez arrancados estos procesos, si el iPad está conectada a la misma red Wi-Fi, solamente se ingresa en un navegador web del iPad la dirección http://<IP_LOCAL>:3000 (o la que indique la terminal). Una vez abierta la aplicación web, dentro del teclado Wilson respectivo se debe indicar, en el panel OSC Connection, la target IP, que corresponde a <IP_LOCAL> en el ejemplo actual. Esto permite accionar notas en cualquier aplicación o sintetizador de la computadora que escuche el envío de datos OSC desde el iPad (por ejemplo, SuperCollider).
 
 Problema y propuesta:
 

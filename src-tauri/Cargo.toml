@@ -1,10 +1,10 @@
 [package]
 name = "app"
-version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
+version = "1.0.0"
+description = "Low-latency MIDI and OSC multi-client desktop console"
+authors = ["Architect"]
+license = "ISC"
+repository = "https://github.com/Totopo27/midiOSCControl"
 edition = "2024"
 rust-version = "1.90"
 

@@ -77,9 +77,9 @@ for v in VIDEOS:
     except Exception as e:
         print(f" -> ERROR en subtitulos de {vid}: {e}")
 
-# 2. Transcribe using faster-whisper (model medium.en already cached)
-model_path = r"D:\huggingface_cache\hub\models--Systran--faster-whisper-medium.en\snapshots\a29b04bd15381511a9af671baec01072039215e3"
-print(f"\n[Whisper] Cargando modelo Whisper medium.en desde {model_path}...")
+# 2. Transcribe using faster-whisper (model medium.en or WHISPER_MODEL_PATH override)
+model_path = os.environ.get("WHISPER_MODEL_PATH", "medium.en")
+print(f"\n[Whisper] Cargando modelo Whisper desde {model_path}...")
 model = WhisperModel(model_path, device="cpu", compute_type="int8")
 print("[Whisper] Modelo cargado con exito!")
 
@@ -91,6 +91,10 @@ for v in VIDEOS:
     
     if os.path.exists(whisper_txt_path) and os.path.getsize(whisper_txt_path) > 100:
         print(f"\n[Whisper] Ya existe transcripcion para {vid}. Omitiendo.")
+        continue
+
+    if not os.path.exists(audio_path):
+        print(f"\n[Whisper] Archivo de audio no encontrado ({audio_path}). Omitiendo.")
         continue
         
     print(f"\n[Whisper] Transcribiendo {vid} ({v['title']})...")

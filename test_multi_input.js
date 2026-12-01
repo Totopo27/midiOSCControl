@@ -121,8 +121,47 @@ async function testMultiInputSupport() {
     assert.strictEqual(router.isInputActive(devBName), true, 'devB debe seguir encendido');
     console.log('  -> Reactivación en caliente verificada (PASS)');
 
+    // Sincronizar lista completa con set_midi_inputs
+    console.log('[TEST 7] Seleccionando entradas exactas vía WebSocket (set_midi_inputs)...');
+    ws.send(JSON.stringify({
+        type: 'set_midi_inputs',
+        devices: [devAName]
+    }));
+
+    await new Promise(r => setTimeout(r, 100));
+
+    assert.strictEqual(router.isInputActive(devAName), true, 'devA debe estar activo tras set_midi_inputs');
+    assert.strictEqual(router.isInputActive(devBName), false, 'devB debe haberse cerrado tras set_midi_inputs([devA])');
+    assert.deepStrictEqual(router.getActiveInputNames(), [devAName]);
+
+    ws.send(JSON.stringify({
+        type: 'set_midi_inputs',
+        devices: [devAName, devBName]
+    }));
+
+    await new Promise(r => setTimeout(r, 100));
+
+    assert.strictEqual(router.isInputActive(devAName), true, 'devA debe estar activo tras restaurar ambos');
+    assert.strictEqual(router.isInputActive(devBName), true, 'devB debe estar activo tras restaurar ambos');
+    console.log('  -> Sincronización declarativa con set_midi_inputs verificada (PASS)');
+
+    // Verificar inventario WS y telemetría en vivo
+    console.log('[TEST 8] Verificando inventario WS y telemetría en vivo...');
+    devAEmitter._emit([0x90, 64, 90]);
+    await new Promise(r => setTimeout(r, 80));
+
+    assert.ok(inventoryEvents.length > 0, 'Debe recibirse al menos un evento device_inventory por WebSocket');
+    const lastInventory = inventoryEvents[inventoryEvents.length - 1];
+    assert.deepStrictEqual((lastInventory.activeInputs || []).slice().sort(), [devAName, devBName].sort());
+    assert.strictEqual(
+        telemetryEvents.some(e => e && e.note === 64 && e.source === devAName),
+        true,
+        'Debe recibirse evento telemetry por WebSocket con note 64 y source devA'
+    );
+    console.log('  -> Inventario y telemetría WS verificados (PASS)');
+
     // Desconectar todas con set_midi_input: 'none'
-    console.log('[TEST 7] Apagando todas las entradas con set_midi_input ("none")...');
+    console.log('[TEST 9] Apagando todas las entradas con set_midi_input ("none")...');
     ws.send(JSON.stringify({
         type: 'set_midi_input',
         device: 'none'
@@ -134,8 +173,7 @@ async function testMultiInputSupport() {
     console.log('  -> Desconexión total limpia verificada (PASS)');
 
     ws.close();
-    if (app.httpServer) app.httpServer.close();
-    if (app.wss) app.wss.close();
+    app.close();
 
     console.log('\n================================================================');
     console.log('>> RESULTADO: SOPORTE MULTI-INPUT 100% OPERATIVO (PASS)');

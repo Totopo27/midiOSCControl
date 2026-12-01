@@ -3,11 +3,13 @@ node_modules/
 __pycache__/
 *.pyc
 .atl/
-"hexgrid-workspace 06-10-2026/hexgrid-workspace/node_modules/"
 src-tauri/target/
 
 video_transcripts/*.mp3
 video_transcripts/*.webm
+video_transcripts/*.wav
+video_transcripts/*.m4a
+video_transcripts/*.mp4
 
 # Archivos de entorno y credenciales sensibles (SEC-018)
 .env
@@ -16,3 +18,12 @@ video_transcripts/*.webm
 *.key
 *.cert
 *.pfx
+*.p12
+*.crt
+*.jks
+*.keystore
+
+# Higiene de sistema operativo y logs
+.DS_Store
+Thumbs.db
+*.log
