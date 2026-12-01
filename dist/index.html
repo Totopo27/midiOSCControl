@@ -1,14 +1,28 @@
 <!DOCTYPE html>
-<html lang="es" data-theme="dark">
+<html lang="es">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>MIDI & OSC Control Console</title>
+    <meta name="color-scheme" content="light dark">
+    <script>
+        try {
+            const saved = localStorage.getItem('midicontrol_theme');
+            const scheme = (saved === 'light' || saved === 'dark') ? saved : 'light dark';
+            const meta = document.querySelector('meta[name="color-scheme"]');
+            if (meta) meta.content = scheme;
+            const resolved = scheme === 'light dark'
+                ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+                : scheme;
+            document.documentElement.setAttribute('data-theme', resolved);
+        } catch (_) {}
+    </script>
+    <title>MIDI &amp; OSC Control Console</title>
     <style>
         /* ==========================================================================
            COLOR SYSTEM & TOKENS (Inspirado en The Lobby Overwatch + Live Mission Control)
            ========================================================================== */
         :root {
+            color-scheme: light dark;
             /* MODO OSCURO (Default - Tactical Deep Carbon) */
             --bg-canvas: #090d16;
             --bg-surface: #0f1420;
@@ -43,6 +57,35 @@
 
             --grid-line: rgba(255, 255, 255, 0.018);
             --shadow-panel: 0 8px 24px rgba(0, 0, 0, 0.45);
+            --scrollbar-thumb: #475569;
+            --scrollbar-track: #0f1420;
+
+            accent-color: var(--accent-cyan);
+        }
+
+        :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+            color-scheme: dark;
+        }
+        :root:has(> head > meta[name="color-scheme"][content="light"]) {
+            color-scheme: light;
+        }
+
+        @supports (color: light-dark(white, black)) {
+            :root {
+                --bg-canvas: light-dark(#f1f5f9, #090d16);
+                --bg-surface: light-dark(#ffffff, #0f1420);
+                --bg-panel: light-dark(#f8fafc, #141b2b);
+                --bg-panel-hover: light-dark(#edf2f7, #1c253b);
+                --bg-table-header: light-dark(#e2e8f0, #121826);
+                --text-primary: light-dark(#0f172a, #f8fafc);
+                --text-secondary: light-dark(#334155, #94a3b8);
+                --text-muted: light-dark(#64748b, #64748b);
+                --text-dim: light-dark(#94a3b8, #475569);
+                --accent-cyan: light-dark(#0284c7, #06b6d4);
+                --accent-violet: light-dark(#7c3aed, #a855f7);
+                --scrollbar-thumb: light-dark(#64748b, #475569);
+                --scrollbar-track: light-dark(#e2e8f0, #0f1420);
+            }
         }
 
         /* MODO CLARO (Daylight Lab / High Precision Slate) */
@@ -80,13 +123,73 @@
 
             --grid-line: rgba(0, 0, 0, 0.035);
             --shadow-panel: 0 4px 16px rgba(15, 23, 42, 0.08);
+            --scrollbar-thumb: #64748b;
+            --scrollbar-track: #e2e8f0;
         }
 
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
-            transition: background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s ease, color 0.18s ease;
+        }
+
+        button,
+        select,
+        input,
+        .session-card,
+        .ch-box {
+            transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+
+        :root,
+        .table-viewport,
+        .inspector-card,
+        .scope-filter-bar {
+            scrollbar-width: thin;
+            scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+        }
+
+        @supports not (scrollbar-color: auto) {
+            .table-viewport,
+            .inspector-card,
+            .scope-filter-bar {
+                scrollbar-width: auto;
+            }
+            .table-viewport::-webkit-scrollbar,
+            .inspector-card::-webkit-scrollbar,
+            .scope-filter-bar::-webkit-scrollbar {
+                width: 8px;
+                height: 8px;
+            }
+            .table-viewport::-webkit-scrollbar-thumb,
+            .inspector-card::-webkit-scrollbar-thumb,
+            .scope-filter-bar::-webkit-scrollbar-thumb {
+                background: var(--scrollbar-thumb);
+                border-radius: 4px;
+            }
+            .table-viewport::-webkit-scrollbar-track,
+            .inspector-card::-webkit-scrollbar-track,
+            .scope-filter-bar::-webkit-scrollbar-track {
+                background: var(--scrollbar-track);
+            }
+        }
+
+        @media (prefers-contrast: more) {
+            :root {
+                --border-hairline: rgba(255, 255, 255, 0.28);
+                --scrollbar-thumb: #94a3b8;
+                --scrollbar-track: #090d16;
+            }
+            [data-theme="light"] {
+                --border-hairline: #475569;
+                --scrollbar-thumb: #1e293b;
+                --scrollbar-track: #ffffff;
+            }
+        }
+
+        :where(button, a, select, input, [tabindex="0"]):focus-visible {
+            outline: 2px solid var(--accent-cyan);
+            outline-offset: 2px;
         }
 
         body {
@@ -94,6 +197,7 @@
             color: var(--text-primary);
             font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
             min-height: 100vh;
+            min-height: 100dvh;
             padding: 24px;
             display: flex;
             flex-direction: column;
@@ -178,7 +282,12 @@
             border-radius: 50%;
             background-color: var(--led-green);
             box-shadow: 0 0 10px var(--led-green-glow);
-            animation: pulse-glow 2s infinite ease-in-out;
+        }
+
+        @media (prefers-reduced-motion: no-preference) {
+            .led-dot {
+                animation: pulse-glow 2s infinite ease-in-out;
+            }
         }
 
         @keyframes pulse-glow {
@@ -222,7 +331,6 @@
             border-radius: 6px;
             font-family: 'JetBrains Mono', monospace;
             font-size: 0.8rem;
-            outline: none;
             cursor: pointer;
         }
 
@@ -671,6 +779,7 @@
         }
 
         .tab-btn {
+            position: relative;
             background: transparent;
             border: 1px solid transparent;
             color: var(--text-muted);
@@ -688,11 +797,20 @@
             background: var(--bg-panel);
         }
 
-        .tab-btn.active {
+        .tab-btn.active,
+        .tab-btn[aria-selected="true"] {
             background: var(--bg-surface);
             border-color: var(--border-hairline);
             color: var(--accent-cyan);
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+        }
+
+        .tab-btn.active::after,
+        .tab-btn[aria-selected="true"]::after {
+            content: "";
+            position: absolute;
+            inset: auto 10px 0;
+            border-block-end: 2px solid var(--accent-cyan);
         }
 
         /* --- MAPPING MATRIX & DETAIL INSPECTOR (ESTILO MIDISHORTCUT STUDIO) --- */
@@ -783,7 +901,6 @@
             border-radius: 5px;
             font-family: 'JetBrains Mono', monospace;
             font-size: 0.76rem;
-            outline: none;
             transition: border-color 0.15s ease;
         }
         .inspector-row input:focus, .inspector-row select:focus {
@@ -798,6 +915,10 @@
             height: 18px;
         }
         .switch-mini input { opacity: 0; width: 0; height: 0; }
+        .switch-mini:has(input:focus-visible) .slider-mini {
+            outline: 2px solid var(--accent-cyan);
+            outline-offset: 2px;
+        }
         .slider-mini {
             position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
             background-color: var(--text-dim); transition: .2s; border-radius: 18px;
@@ -836,7 +957,11 @@
             background: var(--led-amber);
             color: #141b2b;
             border-color: var(--led-amber);
-            animation: pulse-learn-btn 1.2s infinite;
+        }
+        @media (prefers-reduced-motion: no-preference) {
+            .btn-learn-cta.active-learning {
+                animation: pulse-learn-btn 1.2s infinite;
+            }
         }
         @keyframes pulse-learn-btn {
             0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4); }
@@ -938,7 +1063,12 @@
 
         tr.row-flash {
             background: rgba(6, 182, 212, 0.14) !important;
-            animation: decay 0.35s ease-out forwards;
+        }
+
+        @media (prefers-reduced-motion: no-preference) {
+            tr.row-flash {
+                animation: decay 0.35s ease-out forwards;
+            }
         }
 
         @keyframes decay {
@@ -964,6 +1094,44 @@
             .monitors-workspace {
                 flex-direction: column;
             }
+            .mapping-workspace {
+                flex-direction: column;
+            }
+            .inspector-card {
+                width: 100%;
+            }
+        }
+
+        @media (pointer: coarse) {
+            .btn,
+            .btn-toggle,
+            .midi-in-toggle,
+            .tab-btn,
+            .scope-pill,
+            .select-custom {
+                min-block-size: 36px;
+            }
+        }
+
+        @media (forced-colors: active) {
+            .tab-btn.active,
+            .tab-btn[aria-selected="true"],
+            .midi-in-toggle.active,
+            .btn-toggle.active,
+            .scope-pill.active {
+                border-color: Highlight;
+                color: Highlight;
+            }
+            .tab-btn.active::after,
+            .tab-btn[aria-selected="true"]::after {
+                border-block-end-color: Highlight;
+            }
+            .btn-panic {
+                border: 2px solid ButtonText;
+            }
+            :where(button, a, select, input, [tabindex="0"]):focus-visible {
+                outline: 2px solid Highlight;
+            }
         }
     </style>
 </head>
@@ -975,12 +1143,12 @@
             <h1 class="console-title">MIDI &amp; OSC CONSOLE</h1>
         </div>
         <div class="header-actions">
-            <button class="theme-switch-btn" id="btn-theme-toggle" title="Alternar entre modo oscuro y modo claro">
-                <span id="theme-icon">[◐]</span>
+            <button type="button" class="theme-switch-btn" id="btn-theme-toggle" aria-pressed="false" title="Alternar entre modo oscuro y modo claro">
+                <span id="theme-icon" aria-hidden="true">[◐]</span>
                 <span id="theme-label">TEMA: OSCURO</span>
             </button>
-            <div class="pilot-lamp" id="socket-lamp">
-                <span class="led-dot" id="socket-led"></span>
+            <div class="pilot-lamp" id="socket-lamp" role="status" aria-live="polite">
+                <span class="led-dot" id="socket-led" aria-hidden="true"></span>
                 <span id="socket-status">[ CONECTANDO... ]</span>
             </div>
         </div>
@@ -1009,15 +1177,15 @@
         </div>
 
         <div class="select-group">
-            <label class="select-label">MODO DE DISPATCH:</label>
+            <span class="select-label">MODO DE DISPATCH:</span>
             <div class="mode-toggle-group">
-                <button class="btn-toggle active" id="toggle-midi">MIDI</button>
-                <button class="btn-toggle active" id="toggle-osc">OSC</button>
+                <button type="button" class="btn-toggle active" id="toggle-midi" aria-pressed="true">MIDI</button>
+                <button type="button" class="btn-toggle active" id="toggle-osc" aria-pressed="true">OSC</button>
             </div>
         </div>
 
         <div class="select-group" style="align-self: flex-end;">
-            <button class="btn" id="btn-refresh-devices" title="Volver a escanear puertos USB y MIDI">REFRESCAR PUERTOS</button>
+            <button type="button" class="btn" id="btn-refresh-devices" title="Volver a escanear puertos USB y MIDI">REFRESCAR PUERTOS</button>
         </div>
     </section>
 
@@ -1060,12 +1228,12 @@
     <section class="sessions-panel" id="panel-sessions">
         <div class="sessions-header">
             <span class="sessions-title">
-                <span class="led-indicator" style="background: var(--accent-cyan); width: 8px; height: 8px; border-radius: 50%; display: inline-block;"></span>
+                <span class="led-indicator" aria-hidden="true" style="background: var(--accent-cyan); width: 8px; height: 8px; border-radius: 50%; display: inline-block;"></span>
                 PROYECTOS Y APLICACIONES CONECTADAS SIMULTÁNEAMENTE
             </span>
             <div style="display: flex; align-items: center; gap: 12px;">
                 <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: var(--text-dim);" id="sessions-counter">0 PROYECTOS REGISTRADOS</span>
-                <button class="btn btn-mini" id="btn-toggle-new-session" style="font-size: 0.7rem; padding: 4px 10px; background: rgba(6, 182, 212, 0.15); border: 1px solid var(--accent-cyan); color: var(--accent-cyan);">+ CONFIGURAR PROYECTO</button>
+                <button type="button" class="btn btn-mini" id="btn-toggle-new-session" aria-expanded="false" style="font-size: 0.7rem; padding: 4px 10px; background: rgba(6, 182, 212, 0.15); border: 1px solid var(--accent-cyan); color: var(--accent-cyan);">+ CONFIGURAR PROYECTO</button>
             </div>
         </div>
 
@@ -1112,8 +1280,8 @@
                 </div>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
-                <button class="btn btn-mini" id="btn-cancel-session" style="padding: 4px 12px;">CANCELAR</button>
-                <button class="btn btn-mini" id="btn-save-session" style="padding: 4px 14px; background: var(--accent-cyan); color: #000; font-weight: 700;">GUARDAR Y ACTIVAR</button>
+                <button type="button" class="btn btn-mini" id="btn-cancel-session" style="padding: 4px 12px;">CANCELAR</button>
+                <button type="button" class="btn btn-mini" id="btn-save-session" style="padding: 4px 14px; background: var(--accent-cyan); color: #000; font-weight: 700;">GUARDAR Y ACTIVAR</button>
             </div>
         </div>
 
@@ -1127,36 +1295,36 @@
     <!-- ACTIONS & STREAM CONTROLS -->
     <section class="controls-toolbar">
         <div class="action-group">
-            <button class="btn btn-panic" id="btn-panic">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+            <button type="button" class="btn btn-panic" id="btn-panic">
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
                 PANIC (ALL NOTES OFF)
             </button>
-            <button class="btn" id="btn-bypass" title="Desacopla el renderizado y streaming de telemetría para garantizar 0% de sobrecarga y latencia ultra baja en shows en vivo">
+            <button type="button" class="btn" id="btn-bypass" aria-pressed="false" title="Desacopla el renderizado y streaming de telemetría para garantizar 0% de sobrecarga y latencia ultra baja en shows en vivo">
                 <span id="bypass-text">MODO BYPASS (OFF)</span>
             </button>
-            <button class="btn" id="btn-pause">
+            <button type="button" class="btn" id="btn-pause" aria-pressed="false">
                 <span id="pause-text">PAUSAR VISTA</span>
             </button>
-            <button class="btn" id="btn-clear">LIMPIAR LOG</button>
+            <button type="button" class="btn" id="btn-clear">LIMPIAR LOG</button>
         </div>
         <div class="indicator-stream">
-            <div class="pulse-mini"></div>
+            <div class="pulse-mini" aria-hidden="true"></div>
             <span>FEED EN VIVO // WebSocket 8081</span>
         </div>
     </section>
 
     <!-- MONITOR VIEW TABS -->
-    <nav class="view-tabs-bar">
-        <button class="tab-btn active" id="tab-midi">MIDI MONITOR</button>
-        <button class="tab-btn" id="tab-osc">OSC MONITOR</button>
-        <button class="tab-btn" id="tab-dual">VISTA DUAL (MIDI + OSC)</button>
-        <button class="tab-btn" id="tab-mapping">MAPPING MATRIX &amp; LEARN</button>
-    </nav>
+    <div class="view-tabs-bar" role="tablist" aria-label="Vistas del monitor">
+        <button type="button" role="tab" aria-selected="true" tabindex="0" class="tab-btn active" id="tab-midi">MIDI MONITOR</button>
+        <button type="button" role="tab" aria-selected="false" tabindex="-1" class="tab-btn" id="tab-osc">OSC MONITOR</button>
+        <button type="button" role="tab" aria-selected="false" tabindex="-1" class="tab-btn" id="tab-dual">VISTA DUAL (MIDI + OSC)</button>
+        <button type="button" role="tab" aria-selected="false" tabindex="-1" class="tab-btn" id="tab-mapping">MAPPING MATRIX &amp; LEARN</button>
+    </div>
 
     <!-- MONITORS WORKSPACE -->
     <main class="monitors-workspace">
         <!-- MIDI MONITOR PANEL -->
-        <section class="stream-container" id="panel-midi">
+        <section class="stream-container" id="panel-midi" role="tabpanel" aria-labelledby="tab-midi">
             <div class="stream-header">
                 <span class="stream-header-title">MIDI EVENT STREAM (HARDWARE / PROTOCOLO)</span>
                 <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: var(--text-dim);" id="feed-counter">0 ENTRADAS</span>
@@ -1166,21 +1334,21 @@
             <div class="scope-filter-bar" id="midi-scope-bar">
                 <span class="scope-label">FILTRAR DISPOSITIVO:</span>
                 <div id="pills-container" style="display: flex; gap: 8px; flex-wrap: wrap;">
-                    <button class="scope-pill active" data-scope="all" id="btn-scope-all">● TODOS LOS DISPOSITIVOS</button>
+                    <button type="button" class="scope-pill active" aria-pressed="true" data-scope="all" id="btn-scope-all">● TODOS LOS DISPOSITIVOS</button>
                 </div>
             </div>
 
-            <div class="table-viewport">
+            <div class="table-viewport" role="region" tabindex="0" aria-label="Registro de eventos MIDI">
                 <table>
                     <thead>
                         <tr>
-                            <th style="width: 100px;">TIEMPO</th>
-                            <th style="width: 50px;">DIR</th>
-                            <th style="width: 200px;">MENSAJE</th>
-                            <th style="width: 50px;">CH</th>
-                            <th style="width: 70px;">VALOR</th>
-                            <th style="width: 80px;">HEX</th>
-                            <th>ORIGEN / PUERTO</th>
+                            <th scope="col" style="width: 100px;">TIEMPO</th>
+                            <th scope="col" style="width: 50px;">DIR</th>
+                            <th scope="col" style="width: 200px;">MENSAJE</th>
+                            <th scope="col" style="width: 50px;">CH</th>
+                            <th scope="col" style="width: 70px;">VALOR</th>
+                            <th scope="col" style="width: 80px;">HEX</th>
+                            <th scope="col">ORIGEN / PUERTO</th>
                         </tr>
                     </thead>
                     <tbody id="events-tbody">
@@ -1191,22 +1359,22 @@
         </section>
 
         <!-- OSC MONITOR PANEL -->
-        <section class="stream-container hidden" id="panel-osc">
+        <section class="stream-container hidden" id="panel-osc" role="tabpanel" aria-labelledby="tab-osc">
             <div class="stream-header">
                 <span class="stream-header-title">OSC NETWORK STREAM (PAQUETES UDP)</span>
                 <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: var(--text-dim);" id="osc-counter">0 PAQUETES</span>
             </div>
-            <div class="table-viewport">
+            <div class="table-viewport" role="region" tabindex="0" aria-label="Registro de paquetes OSC">
                 <table>
                     <thead>
                         <tr>
-                            <th style="width: 100px;">TIEMPO</th>
-                            <th style="width: 50px;">DIR</th>
-                            <th style="width: 160px;">ADDRESS PATH</th>
-                            <th style="width: 70px;">TYPES</th>
-                            <th style="width: 220px;">ARGUMENTOS (PAYLOAD)</th>
-                            <th style="width: 90px;">LATENCIA</th>
-                            <th>DESTINO UDP</th>
+                            <th scope="col" style="width: 100px;">TIEMPO</th>
+                            <th scope="col" style="width: 50px;">DIR</th>
+                            <th scope="col" style="width: 160px;">ADDRESS PATH</th>
+                            <th scope="col" style="width: 70px;">TYPES</th>
+                            <th scope="col" style="width: 220px;">ARGUMENTOS (PAYLOAD)</th>
+                            <th scope="col" style="width: 90px;">LATENCIA</th>
+                            <th scope="col">DESTINO UDP</th>
                         </tr>
                     </thead>
                     <tbody id="osc-tbody">
@@ -1218,26 +1386,26 @@
     </main>
 
     <!-- MAPPING MATRIX & DETAIL INSPECTOR (ESTILO MIDISHORTCUT STUDIO) -->
-    <section class="mapping-workspace hidden" id="panel-mapping">
+    <section class="mapping-workspace hidden" id="panel-mapping" role="tabpanel" aria-labelledby="tab-mapping">
         <!-- Tabla Matriz de Mapeo Maestro -->
         <div class="matrix-table-wrap">
             <div class="stream-header" style="justify-content: space-between;">
                 <span class="stream-header-title">CONTROL MAPPING MATRIX (REGLAS ACTIVAS)</span>
                 <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: var(--accent-cyan);" id="mapping-counter">0 REGLAS</span>
             </div>
-            <div class="table-viewport" style="flex: 1;">
+            <div class="table-viewport" role="region" tabindex="0" aria-label="Matriz de reglas de mapeo" style="flex: 1;">
                 <table>
                     <thead>
                         <tr>
-                            <th style="width: 45px;">Id</th>
-                            <th>Value</th>
-                            <th>Description</th>
-                            <th>Input Type</th>
-                            <th>Shortcut / Action</th>
-                            <th>Channel</th>
-                            <th>Note / CC</th>
-                            <th>Delay ms</th>
-                            <th>Trigger</th>
+                            <th scope="col" style="width: 45px;">Id</th>
+                            <th scope="col">Value</th>
+                            <th scope="col">Description</th>
+                            <th scope="col">Input Type</th>
+                            <th scope="col">Shortcut / Action</th>
+                            <th scope="col">Channel</th>
+                            <th scope="col">Note / CC</th>
+                            <th scope="col">Delay ms</th>
+                            <th scope="col">Trigger</th>
                         </tr>
                     </thead>
                     <tbody id="matrix-rules-tbody">
@@ -1246,8 +1414,8 @@
                 </table>
             </div>
             <div class="matrix-toolbar">
-                <button class="btn-mini" id="btn-add-rule">+ NUEVA REGLA</button>
-                <button class="btn-mini" id="btn-del-rule" style="color: var(--led-red);">− ELIMINAR</button>
+                <button type="button" class="btn-mini" id="btn-add-rule">+ NUEVA REGLA</button>
+                <button type="button" class="btn-mini" id="btn-del-rule" style="color: var(--led-red);">− ELIMINAR</button>
             </div>
         </div>
 
@@ -1258,7 +1426,7 @@
             </div>
 
             <div class="inspector-row">
-                <label>Enabled</label>
+                <label for="map-enabled">Enabled</label>
                 <div style="display: flex; justify-content: flex-end; width: 100%;">
                     <label class="switch-mini">
                         <input type="checkbox" id="map-enabled" checked>
@@ -1268,7 +1436,7 @@
             </div>
 
             <div class="inspector-row">
-                <label>Input Type</label>
+                <label for="map-input-type">Input Type</label>
                 <select id="map-input-type">
                     <option value="cc">Midi Control Value (CC)</option>
                     <option value="note">Note On &amp; Off</option>
@@ -1278,23 +1446,23 @@
             </div>
 
             <!-- Botón MIDI LEARN Enlazado a WebSocket -->
-            <button class="btn-learn-cta" id="btn-midi-learn">
-                <span>🔍</span>
+            <button type="button" class="btn-learn-cta" id="btn-midi-learn" aria-pressed="false">
+                <span aria-hidden="true">🔍</span>
                 <span id="learn-btn-label">MIDI LEARN (OFF)</span>
             </button>
 
             <div class="inspector-row">
-                <label>Channel</label>
+                <label for="map-channel">Channel</label>
                 <input type="number" id="map-channel" value="1" min="1" max="16">
             </div>
 
             <div class="inspector-row">
-                <label>Note / CC</label>
+                <label for="map-note-cc">Note / CC</label>
                 <input type="number" id="map-note-cc" value="118" min="0" max="127">
             </div>
 
             <div class="inspector-row">
-                <label>Trigger</label>
+                <label for="map-trigger-cond">Trigger</label>
                 <select id="map-trigger-cond">
                     <option value="above">Above value:</option>
                     <option value="below">Below value:</option>
@@ -1304,28 +1472,28 @@
             </div>
 
             <div class="inspector-row">
-                <label>Trigger Val</label>
+                <label for="map-trigger-val">Trigger Val</label>
                 <input type="number" id="map-trigger-val" value="63" min="0" max="127">
             </div>
 
             <!-- Botón SHORTCUT LEARN (Captura teclas físicas del teclado) -->
-            <button class="btn-learn-cta" id="btn-shortcut-learn">
-                <span>⌨</span>
+            <button type="button" class="btn-learn-cta" id="btn-shortcut-learn" aria-pressed="false">
+                <span aria-hidden="true">⌨</span>
                 <span id="shortcut-btn-label">SHORTCUT LEARN</span>
             </button>
 
             <div class="inspector-row">
-                <label>Shortcut</label>
+                <span style="color: var(--text-muted); font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; min-width: 90px;">Shortcut</span>
                 <div class="shortcut-display-box" id="map-shortcut-display" style="width: 100%;">command + [</div>
             </div>
 
             <div class="inspector-row">
-                <label>Delay ms</label>
+                <label for="map-delay">Delay ms</label>
                 <input type="number" id="map-delay" value="0" min="0" max="5000">
             </div>
 
             <div class="inspector-row">
-                <label>Midi Out</label>
+                <label for="map-midi-out">Midi Out</label>
                 <div style="display: flex; justify-content: flex-end; width: 100%;">
                     <label class="switch-mini">
                         <input type="checkbox" id="map-midi-out">
@@ -1335,23 +1503,44 @@
             </div>
 
             <div class="inspector-row">
-                <label>Description</label>
+                <label for="map-description">Description</label>
                 <input type="text" id="map-description" value="Prev Item">
             </div>
         </div>
     </section>
 
     <script>
-        // --- 1. GESTOR DE TEMA CLARO / OSCURO (CON PERSISTENCIA) ---
+        // --- 1. GESTOR DE TEMA CLARO / OSCURO (CON PERSISTENCIA Y <meta name="color-scheme">) ---
         const themeToggleBtn = document.getElementById('btn-theme-toggle');
         const themeLabel = document.getElementById('theme-label');
         const themeIcon = document.getElementById('theme-icon');
+        const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
+        const systemLightMedia = window.matchMedia('(prefers-color-scheme: light)');
 
-        function applyTheme(theme) {
-            const safeTheme = theme === 'light' ? 'light' : 'dark';
-            document.documentElement.setAttribute('data-theme', safeTheme);
-            try { localStorage.setItem('midicontrol_theme', safeTheme); } catch (_) {}
-            if (safeTheme === 'light') {
+        function getSystemScheme() {
+            return systemLightMedia.matches ? 'light' : 'dark';
+        }
+
+        function getStoredThemeOverride() {
+            try {
+                const raw = localStorage.getItem('midicontrol_theme');
+                return (raw === 'light' || raw === 'dark') ? raw : null;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        function applyTheme(override) {
+            const safeOverride = (override === 'light' || override === 'dark') ? override : null;
+            if (colorSchemeMeta) {
+                colorSchemeMeta.content = safeOverride || 'light dark';
+            }
+            const resolvedTheme = safeOverride || getSystemScheme();
+            document.documentElement.setAttribute('data-theme', resolvedTheme);
+            if (themeToggleBtn) {
+                themeToggleBtn.setAttribute('aria-pressed', String(resolvedTheme === 'light'));
+            }
+            if (resolvedTheme === 'light') {
                 themeLabel.textContent = 'TEMA: CLARO';
                 themeIcon.textContent = '[☼]';
             } else {
@@ -1360,14 +1549,33 @@
             }
         }
 
-        let savedTheme = 'dark';
-        try { savedTheme = localStorage.getItem('midicontrol_theme') || 'dark'; } catch (_) {}
-        applyTheme(savedTheme);
+        applyTheme(getStoredThemeOverride());
 
         themeToggleBtn.addEventListener('click', () => {
-            const currentTheme = document.documentElement.getAttribute('data-theme');
-            applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+            const currentTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+            const targetTheme = currentTheme === 'dark' ? 'light' : 'dark';
+            if (targetTheme === getSystemScheme()) {
+                try { localStorage.removeItem('midicontrol_theme'); } catch (_) {}
+                applyTheme(null);
+            } else {
+                try { localStorage.setItem('midicontrol_theme', targetTheme); } catch (_) {}
+                applyTheme(targetTheme);
+            }
         });
+
+        window.addEventListener('storage', (e) => {
+            if (e.key === 'midicontrol_theme') {
+                applyTheme(getStoredThemeOverride());
+            }
+        });
+
+        if (typeof systemLightMedia.addEventListener === 'function') {
+            systemLightMedia.addEventListener('change', () => {
+                if (!getStoredThemeOverride()) {
+                    applyTheme(null);
+                }
+            });
+        }
 
         // --- 2. INICIALIZAR CANALES MIDI ---
         const chContainer = document.getElementById('channels-container');
@@ -1409,24 +1617,34 @@
 
         function renderScopePills() {
             if (!pillsContainer) return;
-            pillsContainer.innerHTML = '';
 
+            const pills = [];
             // 1. Botón "Todos"
             const allBtn = document.createElement('button');
+            allBtn.type = 'button';
+            allBtn.id = 'btn-scope-all';
+            allBtn.setAttribute('data-scope', 'all');
             allBtn.className = `scope-pill ${activeMidiScope === 'all' ? 'active' : ''}`;
+            allBtn.setAttribute('aria-pressed', String(activeMidiScope === 'all'));
             allBtn.textContent = '● TODOS LOS DISPOSITIVOS';
-            allBtn.onclick = () => setMidiScope('all');
-            pillsContainer.appendChild(allBtn);
+            allBtn.addEventListener('click', () => setMidiScope('all'));
+            pills.push(allBtn);
 
             // 2. Botón por cada dispositivo físico o proyecto conocido
             knownDevicesSet.forEach(devName => {
                 if (!devName || devName === 'none') return;
+                const isSelected = activeMidiScope === devName;
                 const pill = document.createElement('button');
-                pill.className = `scope-pill ${activeMidiScope === devName ? 'active' : ''}`;
+                pill.type = 'button';
+                pill.setAttribute('data-scope', devName);
+                pill.className = `scope-pill ${isSelected ? 'active' : ''}`;
+                pill.setAttribute('aria-pressed', String(isSelected));
                 pill.textContent = devName;
-                pill.onclick = () => setMidiScope(devName);
-                pillsContainer.appendChild(pill);
+                pill.addEventListener('click', () => setMidiScope(devName));
+                pills.push(pill);
             });
+
+            pillsContainer.replaceChildren(...pills);
         }
 
         function setMidiScope(scopeName) {
@@ -1445,7 +1663,7 @@
             });
         }
 
-        // Pestañas
+        // Pestañas con soporte ARIA y navegación con flechas
         const tabMidi = document.getElementById('tab-midi');
         const tabOsc = document.getElementById('tab-osc');
         const tabDual = document.getElementById('tab-dual');
@@ -1453,37 +1671,52 @@
         const panelMidi = document.getElementById('panel-midi');
         const panelOsc = document.getElementById('panel-osc');
         const panelMapping = document.getElementById('panel-mapping');
+        const viewTabsList = [
+            { tab: tabMidi, mode: 'midi' },
+            { tab: tabOsc, mode: 'osc' },
+            { tab: tabDual, mode: 'dual' },
+            { tab: tabMapping, mode: 'mapping' }
+        ];
 
         function setView(mode) {
-            tabMidi.classList.remove('active');
-            tabOsc.classList.remove('active');
-            tabDual.classList.remove('active');
-            tabMapping.classList.remove('active');
+            viewTabsList.forEach(({ tab, mode: itemMode }) => {
+                const selected = itemMode === mode;
+                tab.classList.toggle('active', selected);
+                tab.setAttribute('aria-selected', String(selected));
+                tab.setAttribute('tabindex', selected ? '0' : '-1');
+            });
 
             panelMidi.classList.add('hidden');
             panelOsc.classList.add('hidden');
             panelMapping.classList.add('hidden');
 
             if (mode === 'midi') {
-                tabMidi.classList.add('active');
                 panelMidi.classList.remove('hidden');
             } else if (mode === 'osc') {
-                tabOsc.classList.add('active');
                 panelOsc.classList.remove('hidden');
             } else if (mode === 'dual') {
-                tabDual.classList.add('active');
                 panelMidi.classList.remove('hidden');
                 panelOsc.classList.remove('hidden');
             } else if (mode === 'mapping') {
-                tabMapping.classList.add('active');
                 panelMapping.classList.remove('hidden');
             }
         }
 
-        tabMidi.addEventListener('click', () => setView('midi'));
-        tabOsc.addEventListener('click', () => setView('osc'));
-        tabDual.addEventListener('click', () => setView('dual'));
-        tabMapping.addEventListener('click', () => setView('mapping'));
+        viewTabsList.forEach(({ tab, mode }, idx) => {
+            tab.addEventListener('click', () => setView(mode));
+            tab.addEventListener('keydown', (e) => {
+                let nextIdx = -1;
+                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % viewTabsList.length;
+                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + viewTabsList.length) % viewTabsList.length;
+                else if (e.key === 'Home') nextIdx = 0;
+                else if (e.key === 'End') nextIdx = viewTabsList.length - 1;
+                if (nextIdx >= 0) {
+                    e.preventDefault();
+                    setView(viewTabsList[nextIdx].mode);
+                    viewTabsList[nextIdx].tab.focus();
+                }
+            });
+        });
 
         // LÓGICA DE MIDI LEARN VINCULADA AL WEBSOCKET
         let isLearningActive = false;
@@ -1507,6 +1740,7 @@
 
         function updateLearnButtonUI(active) {
             isLearningActive = active;
+            btnMidiLearn.setAttribute('aria-pressed', String(!!active));
             if (active) {
                 btnMidiLearn.classList.add('active-learning');
                 learnBtnLabel.textContent = 'ESCUCHANDO SEÑAL...';
@@ -1544,6 +1778,7 @@
         toggleMidi.addEventListener('click', () => {
             isMidiEnabled = !isMidiEnabled;
             toggleMidi.classList.toggle('active', isMidiEnabled);
+            toggleMidi.setAttribute('aria-pressed', String(isMidiEnabled));
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({
                     type: 'set_routing',
@@ -1557,6 +1792,7 @@
         toggleOsc.addEventListener('click', () => {
             isOscEnabled = !isOscEnabled;
             toggleOsc.classList.toggle('active', isOscEnabled);
+            toggleOsc.setAttribute('aria-pressed', String(isOscEnabled));
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({
                     type: 'set_routing',
@@ -1573,7 +1809,7 @@
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: 'get_devices' }));
             }
-            fetch('/api/devices')
+            fetch(`${apiBase}/api/devices`)
                 .then(res => res.json())
                 .then(data => {
                     updateDeviceDropdowns(data);
@@ -1608,44 +1844,47 @@
                 ? inventory.activeInputs
                 : (currentIn !== 'none' ? [currentIn] : []);
 
-            // Actualizar select oculto para compatibilidad
-            selectMidiIn.innerHTML = '<option value="none">-- Sin entrada (Desconectado) --</option>';
+            // Actualizar select oculto para compatibilidad sin usar innerHTML
+            const defaultInOpt = document.createElement('option');
+            defaultInOpt.value = 'none';
+            defaultInOpt.textContent = '-- Sin entrada (Desconectado) --';
+            const inOptions = [defaultInOpt];
             if (Array.isArray(inventory.inputs)) {
                 inventory.inputs.forEach(inp => {
                     const opt = document.createElement('option');
                     opt.value = inp.name;
                     opt.textContent = `${inp.name} (${inp.manufacturer || 'General'})`;
                     if (activeInputs.includes(inp.name)) opt.selected = true;
-                    selectMidiIn.appendChild(opt);
+                    inOptions.push(opt);
                     knownDevicesSet.add(inp.name);
                 });
             }
+            selectMidiIn.replaceChildren(...inOptions);
 
-            // Actualizar lista de switches multi-dispositivo con DOM API seguro
+            // Actualizar lista de switches multi-dispositivo con DOM API atómico
             if (midiInSwitches) {
-                while (midiInSwitches.firstChild) {
-                    midiInSwitches.removeChild(midiInSwitches.firstChild);
-                }
+                const switchNodes = [];
 
                 // Botón NINGUNA (Desconectar todas)
                 const noneBtn = document.createElement('button');
                 noneBtn.type = 'button';
                 noneBtn.className = 'midi-in-toggle toggle-none' + (activeInputs.length === 0 ? ' active' : '');
+                noneBtn.setAttribute('aria-pressed', String(activeInputs.length === 0));
                 noneBtn.title = 'Desconectar todas las entradas MIDI activas';
 
                 const noneLed = document.createElement('span');
                 noneLed.className = 'toggle-led';
+                noneLed.setAttribute('aria-hidden', 'true');
                 noneBtn.appendChild(noneLed);
 
-                const noneText = document.createTextNode('NINGUNA (OFF)');
-                noneBtn.appendChild(noneText);
+                noneBtn.appendChild(document.createTextNode('NINGUNA (OFF)'));
 
-                noneBtn.onclick = () => {
+                noneBtn.addEventListener('click', () => {
                     if (ws && ws.readyState === WebSocket.OPEN) {
                         ws.send(JSON.stringify({ type: 'set_midi_input', device: 'none' }));
                     }
-                };
-                midiInSwitches.appendChild(noneBtn);
+                });
+                switchNodes.push(noneBtn);
 
                 // Switch individual por cada puerto de entrada disponible
                 if (Array.isArray(inventory.inputs) && inventory.inputs.length > 0) {
@@ -1654,17 +1893,19 @@
                         const btn = document.createElement('button');
                         btn.type = 'button';
                         btn.className = 'midi-in-toggle' + (isActive ? ' active' : '');
+                        btn.setAttribute('aria-pressed', String(isActive));
                         btn.title = `Alternar entrada: ${inp.name} (${inp.manufacturer || 'General'})`;
 
                         const led = document.createElement('span');
                         led.className = 'toggle-led';
+                        led.setAttribute('aria-hidden', 'true');
                         btn.appendChild(led);
 
                         const labelSpan = document.createElement('span');
                         labelSpan.textContent = inp.name;
                         btn.appendChild(labelSpan);
 
-                        btn.onclick = () => {
+                        btn.addEventListener('click', () => {
                             if (ws && ws.readyState === WebSocket.OPEN) {
                                 ws.send(JSON.stringify({
                                     type: 'toggle_midi_input',
@@ -1672,9 +1913,9 @@
                                     enabled: !isActive
                                 }));
                             }
-                        };
+                        });
 
-                        midiInSwitches.appendChild(btn);
+                        switchNodes.push(btn);
                         knownDevicesSet.add(inp.name);
                     });
                 } else {
@@ -1682,8 +1923,10 @@
                     emptyMsg.style.fontSize = '0.75rem';
                     emptyMsg.style.color = 'var(--text-muted)';
                     emptyMsg.textContent = '(Sin puertos IN detectados)';
-                    midiInSwitches.appendChild(emptyMsg);
+                    switchNodes.push(emptyMsg);
                 }
+
+                midiInSwitches.replaceChildren(...switchNodes);
             }
 
             if (inputsStatusTag) {
@@ -1700,17 +1943,21 @@
             }
 
             const currentOut = inventory.activeOutput || 'none';
-            selectMidiOut.innerHTML = '<option value="none">-- Sin salida (Desconectado) --</option>';
+            const defaultOutOpt = document.createElement('option');
+            defaultOutOpt.value = 'none';
+            defaultOutOpt.textContent = '-- Sin salida (Desconectado) --';
+            const outOptions = [defaultOutOpt];
             if (Array.isArray(inventory.outputs)) {
                 inventory.outputs.forEach(out => {
                     const opt = document.createElement('option');
                     opt.value = out.name;
                     opt.textContent = `${out.name} (${out.manufacturer || 'General'})`;
                     if (out.name === currentOut) opt.selected = true;
-                    selectMidiOut.appendChild(opt);
+                    outOptions.push(opt);
                     knownDevicesSet.add(out.name);
                 });
             }
+            selectMidiOut.replaceChildren(...outOptions);
 
             renderScopePills();
 
@@ -1749,10 +1996,6 @@
             const list = Array.isArray(sessions) ? sessions : [];
             counter.textContent = `${list.length} PROYECTO${list.length === 1 ? '' : 'S'} REGISTRADO${list.length === 1 ? '' : 'S'}`;
 
-            while (container.firstChild) {
-                container.removeChild(container.firstChild);
-            }
-
             if (list.length === 0) {
                 const emptyMsg = document.createElement('div');
                 emptyMsg.style.fontFamily = "'JetBrains Mono', monospace";
@@ -1760,10 +2003,11 @@
                 emptyMsg.style.color = 'var(--text-dim)';
                 emptyMsg.style.padding = '8px 0';
                 emptyMsg.textContent = 'Esperando conexión o registro de proyectos (ej. Teclados-Wilson, Diapasón-microtonal)...';
-                container.appendChild(emptyMsg);
+                container.replaceChildren(emptyMsg);
                 return;
             }
 
+            const cards = [];
             list.forEach(sess => {
                 const sessionLabel = sess.label || sess.clientId;
                 knownDevicesSet.add(sessionLabel);
@@ -1779,14 +2023,15 @@
                 nameSpan.textContent = sess.label || sess.clientId;
 
                 const panicBtn = document.createElement('button');
+                panicBtn.type = 'button';
                 panicBtn.className = 'session-panic-btn';
                 panicBtn.textContent = 'PANIC';
                 panicBtn.title = `Silenciar únicamente ${sess.label || sess.clientId}`;
-                panicBtn.onclick = () => {
+                panicBtn.addEventListener('click', () => {
                     if (ws && ws.readyState === WebSocket.OPEN) {
                         ws.send(JSON.stringify({ type: 'panic', clientId: sess.clientId }));
                     }
-                };
+                });
 
                 cardHeader.appendChild(nameSpan);
                 cardHeader.appendChild(panicBtn);
@@ -1819,9 +2064,10 @@
 
                 card.appendChild(cardHeader);
                 card.appendChild(details);
-                container.appendChild(card);
+                cards.push(card);
             });
 
+            container.replaceChildren(...cards);
             renderScopePills();
         }
 
@@ -1879,10 +2125,12 @@
                             if (payload.matrix.hardware && payload.matrix.hardware.allowOut !== undefined) {
                                 isMidiEnabled = !!payload.matrix.hardware.allowOut;
                                 toggleMidi.classList.toggle('active', isMidiEnabled);
+                                toggleMidi.setAttribute('aria-pressed', String(isMidiEnabled));
                             }
                             if (payload.matrix.osc && payload.matrix.osc.allowOut !== undefined) {
                                 isOscEnabled = !!payload.matrix.osc.allowOut;
                                 toggleOsc.classList.toggle('active', isOscEnabled);
+                                toggleOsc.setAttribute('aria-pressed', String(isOscEnabled));
                             }
                         }
                     } else if (payload.type === 'sessions_list') {
@@ -2101,6 +2349,7 @@
 
         function updateBypassUI(enabled) {
             isBypass = !!enabled;
+            btnBypass.setAttribute('aria-pressed', String(isBypass));
             if (isBypass) {
                 bypassText.textContent = 'MODO BYPASS (ACTIVO)';
                 btnBypass.style.borderColor = 'var(--led-amber)';
@@ -2149,18 +2398,19 @@
 
         function renderMappingMatrix() {
             if (!matrixRulesTbody) return;
-            matrixRulesTbody.innerHTML = '';
+            const rows = [];
             mappingRules.forEach(rule => {
                 const tr = document.createElement('tr');
                 if (rule.id === selectedRuleId) {
                     tr.classList.add('selected');
+                    tr.setAttribute('aria-selected', 'true');
                     tr.style.backgroundColor = 'var(--bg-panel-hover)';
                     tr.style.borderLeft = '3px solid var(--accent-cyan)';
                 } else {
                     tr.style.borderLeft = '3px solid transparent';
                 }
                 tr.style.cursor = 'pointer';
-                tr.onclick = () => selectMappingRule(rule.id);
+                tr.addEventListener('click', () => selectMappingRule(rule.id));
 
                 const tdId = document.createElement('td');
                 tdId.style.color = 'var(--text-muted)';
@@ -2211,8 +2461,9 @@
                 tr.appendChild(tdNote);
                 tr.appendChild(tdDelay);
                 tr.appendChild(tdTrigger);
-                matrixRulesTbody.appendChild(tr);
+                rows.push(tr);
             });
+            matrixRulesTbody.replaceChildren(...rows);
             if (mappingCounter) mappingCounter.textContent = `${mappingRules.length} REGLAS`;
         }
 
@@ -2329,7 +2580,10 @@
                 window.removeEventListener('keydown', activeShortcutHandler);
                 activeShortcutHandler = null;
             }
-            if (btnShortcutLearn) btnShortcutLearn.classList.remove('active-learning');
+            if (btnShortcutLearn) {
+                btnShortcutLearn.classList.remove('active-learning');
+                btnShortcutLearn.setAttribute('aria-pressed', 'false');
+            }
             if (shortcutBtnLabel) shortcutBtnLabel.textContent = "SHORTCUT LEARN";
             isLearningShortcut = false;
         }
@@ -2342,6 +2596,7 @@
                 stopShortcutLearn();
                 isLearningShortcut = true;
                 btnShortcutLearn.classList.add('active-learning');
+                btnShortcutLearn.setAttribute('aria-pressed', 'true');
                 shortcutBtnLabel.textContent = "PRESIONA TECLA...";
 
                 activeShortcutHandler = (e) => {
@@ -2385,12 +2640,14 @@
             btnToggleNewSession.addEventListener('click', () => {
                 const isHidden = newSessionForm.style.display === 'none';
                 newSessionForm.style.display = isHidden ? 'flex' : 'none';
+                btnToggleNewSession.setAttribute('aria-expanded', String(isHidden));
             });
         }
 
         if (btnCancelSession && newSessionForm) {
             btnCancelSession.addEventListener('click', () => {
                 newSessionForm.style.display = 'none';
+                if (btnToggleNewSession) btnToggleNewSession.setAttribute('aria-expanded', 'false');
             });
         }
 
@@ -2419,6 +2676,7 @@
                 }
 
                 newSessionForm.style.display = 'none';
+                if (btnToggleNewSession) btnToggleNewSession.setAttribute('aria-expanded', 'false');
             });
         }
 
@@ -2433,14 +2691,15 @@
 
         btnPause.addEventListener('click', () => {
             isPaused = !isPaused;
+            btnPause.setAttribute('aria-pressed', String(isPaused));
             pauseText.textContent = isPaused ? 'REANUDAR' : 'PAUSAR VISTA';
             btnPause.style.borderColor = isPaused ? 'var(--led-amber)' : 'var(--border-hairline)';
             btnPause.style.color = isPaused ? 'var(--led-amber)' : 'var(--text-secondary)';
         });
 
         document.getElementById('btn-clear').addEventListener('click', () => {
-            tbody.innerHTML = '';
-            oscTbody.innerHTML = '';
+            tbody.replaceChildren();
+            oscTbody.replaceChildren();
             totalCount = 0;
             oscPacketCount = 0;
             valTotal.textContent = '0';

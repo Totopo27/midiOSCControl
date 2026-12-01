@@ -52,3 +52,12 @@ Operational guide for AI coding assistants working in `d:\DocumentosDiscoD\midiO
 - `npm run sync:ui` — copies `midiosc_monitor.html` -> `dist/index.html`.
 - `npm run audit:rust` — runs `cargo audit --file src-tauri/Cargo.lock`.
 - `npm run tauri:build` — automatically runs `npm run sync:ui` (`beforeBuildCommand`) and builds the Windows installer under `src-tauri/target/release/bundle/msi/`.
+
+## 5. Modern Web Design & Browser Support Policy
+
+- **Target runtimes:** Tauri v2 WebView2 (Windows), modern Chromium/Edge, Firefox, and Safari/iPadOS. Baseline Newly Available features are allowed with lightweight CSS `@supports` or media-query fallbacks (<= 20 lines; zero external polyfills or CDN imports).
+- **Follow `googlechrome/modern-web-guidance` for any HTML/CSS/client-JS work:**
+  - **Zero `innerHTML`:** Never use `innerHTML` (not even `.innerHTML = ''` for clearing). Use `element.replaceChildren(...)`, DOM APIs, and `textContent` across `midiosc_monitor.html` and `midi_shortcut_studio.html` (enforced by `test_audit_phase3.js`).
+  - **Color scheme & anti-FOUC:** Keep `<meta name="color-scheme">` paired with CSS `color-scheme`, `accent-color`, and minimal anti-FOUC `<head>` initialization; reflect user theme overrides in `<meta name="color-scheme">` without erasing pins on OS theme changes.
+  - **Stage performance & motion:** Never put `transition` or `user-select: none` on `*`; scope transitions to interactive controls and guard ambient/pulse animations under `@media (prefers-reduced-motion: no-preference)`.
+  - **Scrollbars, focus & contrast:** Style scrollbars with `scrollbar-width` + `scrollbar-color` (`>= 3:1` contrast, `@media (prefers-contrast: more)`, and `@supports not (scrollbar-color: auto)` WebKit fallback), use `:focus-visible` outlines (never bare `outline: none`) with `@media (forced-colors: active)` support, keep tabs semantic (`role="tablist"`, `role="tab"`, `aria-selected`, non-color active indicator + arrow-key navigation), associate `<label for>` + `<th scope="col">`, and use `100dvh` with `100vh` fallback plus `@media (pointer: coarse)` touch targets.

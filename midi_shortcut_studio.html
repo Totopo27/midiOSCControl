@@ -3,9 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
     <title>MIDI Shortcut &amp; Mapping Studio - Prototipo</title>
     <style>
         :root {
+            color-scheme: dark;
             --bg-canvas: #0c0f17;
             --bg-surface: #141824;
             --bg-panel: #182030;
@@ -26,15 +28,70 @@
             --accent-amber: #f59e0b;
             --accent-red: #ef4444;
 
+            --scrollbar-thumb: #475569;
+            --scrollbar-track: #0c0f17;
+
             --font-ui: 'Plus Jakarta Sans', -apple-system, sans-serif;
             --font-mono: 'JetBrains Mono', 'Geist Mono', monospace;
+
+            accent-color: var(--accent-cyan);
         }
 
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
+        }
+
+        .window-header,
+        .bottom-bar,
+        button {
             user-select: none;
+        }
+
+        .table-container,
+        .detail-inspector,
+        .device-menu-list {
+            scrollbar-width: thin;
+            scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+        }
+
+        @supports not (scrollbar-color: auto) {
+            .table-container,
+            .detail-inspector,
+            .device-menu-list {
+                scrollbar-width: auto;
+            }
+            .table-container::-webkit-scrollbar,
+            .detail-inspector::-webkit-scrollbar,
+            .device-menu-list::-webkit-scrollbar {
+                width: 8px;
+                height: 8px;
+            }
+            .table-container::-webkit-scrollbar-thumb,
+            .detail-inspector::-webkit-scrollbar-thumb,
+            .device-menu-list::-webkit-scrollbar-thumb {
+                background: var(--scrollbar-thumb);
+                border-radius: 4px;
+            }
+            .table-container::-webkit-scrollbar-track,
+            .detail-inspector::-webkit-scrollbar-track,
+            .device-menu-list::-webkit-scrollbar-track {
+                background: var(--scrollbar-track);
+            }
+        }
+
+        @media (prefers-contrast: more) {
+            :root {
+                --border-subtle: rgba(255, 255, 255, 0.28);
+                --scrollbar-thumb: #94a3b8;
+                --scrollbar-track: #0c0f17;
+            }
+        }
+
+        :where(button, select, input, [tabindex="0"]):focus-visible {
+            outline: 2px solid var(--accent-cyan);
+            outline-offset: 2px;
         }
 
         body {
@@ -42,6 +99,7 @@
             color: var(--text-main);
             font-family: var(--font-ui);
             height: 100vh;
+            height: 100dvh;
             display: flex;
             flex-direction: column;
             overflow: hidden;
@@ -106,11 +164,32 @@
             width: 320px;
             overflow: hidden;
             z-index: 100;
-            animation: menuFadeIn 0.14s ease-out;
         }
 
         .device-menu-dropdown.open {
             display: block;
+        }
+
+        @media (prefers-reduced-motion: no-preference) {
+            .device-menu-dropdown {
+                animation: menuFadeIn 0.14s ease-out;
+            }
+        }
+
+        .btn-refresh-inline {
+            background: transparent;
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            border-radius: 4px;
+            color: var(--accent-green);
+            font-family: var(--font-mono);
+            font-size: 0.68rem;
+            font-weight: 700;
+            padding: 2px 8px;
+            cursor: pointer;
+        }
+
+        .btn-refresh-inline:hover {
+            background: rgba(16, 185, 129, 0.12);
         }
 
         @keyframes menuFadeIn {
@@ -210,7 +289,6 @@
             border-radius: 4px;
             font-family: var(--font-mono);
             font-size: 0.75rem;
-            outline: none;
         }
 
         /* --- CONTENEDOR SPLIT: MASTER-DETAIL --- */
@@ -380,7 +458,6 @@
             border-radius: 5px;
             font-family: var(--font-mono);
             font-size: 0.8rem;
-            outline: none;
             transition: border-color 0.15s ease;
         }
 
@@ -401,6 +478,11 @@
             opacity: 0;
             width: 0;
             height: 0;
+        }
+
+        .switch:has(input:focus-visible) .slider {
+            outline: 2px solid var(--accent-cyan);
+            outline-offset: 2px;
         }
 
         .slider {
@@ -459,8 +541,13 @@
             background: var(--accent-amber);
             color: #1e1e1e;
             border-color: var(--accent-amber);
-            animation: pulse-learn 1.2s infinite ease-in-out;
             font-weight: 700;
+        }
+
+        @media (prefers-reduced-motion: no-preference) {
+            .btn-learn.listening {
+                animation: pulse-learn 1.2s infinite ease-in-out;
+            }
         }
 
         @keyframes pulse-learn {
@@ -492,6 +579,45 @@
             text-transform: uppercase;
             font-family: var(--font-mono);
         }
+
+        @media (max-width: 900px) {
+            .main-workspace {
+                flex-direction: column;
+                overflow-y: auto;
+            }
+            .master-panel {
+                border-right: none;
+                border-bottom: 1px solid var(--border-subtle);
+                min-height: 280px;
+            }
+            .detail-inspector {
+                width: 100%;
+            }
+        }
+
+        @media (pointer: coarse) {
+            .device-dropdown-btn,
+            .btn-learn,
+            .btn-add-rule,
+            .header-tools select,
+            input[type="text"],
+            input[type="number"],
+            select.inspector-select {
+                min-block-size: 36px;
+            }
+        }
+
+        @media (forced-colors: active) {
+            table.mapping-table tbody tr.selected {
+                outline: 2px solid Highlight;
+            }
+            .device-menu-item.active {
+                outline: 2px solid Highlight;
+            }
+            :where(button, select, input, [tabindex="0"]):focus-visible {
+                outline: 2px solid Highlight;
+            }
+        }
     </style>
 </head>
 <body>
@@ -499,30 +625,30 @@
     <!-- TOP HEADER -->
     <header class="window-header">
         <div class="device-badge-selector">
-            <button class="device-dropdown-btn" id="btn-device-select" title="Seleccionar controlador activo">
+            <button type="button" class="device-dropdown-btn" id="btn-device-select" aria-haspopup="listbox" aria-expanded="false" title="Seleccionar controlador activo">
                 <span id="active-device-name">LAUNCHPAD S 2</span>
-                <span style="font-size: 0.65rem;">▼</span>
+                <span aria-hidden="true" style="font-size: 0.65rem;">▼</span>
             </button>
-            <span class="badge-live-tag" id="device-status-tag">PUERTO ENLAZADO</span>
+            <span class="badge-live-tag" id="device-status-tag" role="status" aria-live="polite">PUERTO ENLAZADO</span>
 
             <!-- SUBMENÚ FLOTANTE: HARDWARE DISPONIBLE -->
             <div class="device-menu-dropdown" id="device-menu-dropdown">
                 <div class="device-menu-header">
                     <span>Hardware MIDI detectado</span>
-                    <span style="color: var(--accent-green); cursor: pointer;" id="btn-refresh-hardware" title="Volver a escanear">↻ SCAN</span>
+                    <button type="button" class="btn-refresh-inline" id="btn-refresh-hardware" title="Volver a escanear">↻ SCAN</button>
                 </div>
-                <ul class="device-menu-list" id="device-menu-list">
+                <ul class="device-menu-list" id="device-menu-list" role="listbox" aria-label="Hardware MIDI detectado">
                     <!-- Los items de hardware se renderizan con JS -->
                 </ul>
             </div>
         </div>
 
-        <div class="window-title">
+        <h1 class="window-title">
             MIDI &amp; OSC MAPPING STUDIO - [Hexgrid Matrix Engine]
-        </div>
+        </h1>
 
         <div class="header-tools">
-            <span>Hint position:</span>
+            <label for="select-hint">Hint position:</label>
             <select id="select-hint">
                 <option value="top-left">Top left</option>
                 <option value="top-right">Top right</option>
@@ -537,19 +663,19 @@
         
         <!-- PANEL IZQUIERDO: TABLA MATRIZ DE REGLAS -->
         <section class="master-panel">
-            <div class="table-container">
+            <div class="table-container" role="region" tabindex="0" aria-label="Tabla de reglas de mapeo">
                 <table class="mapping-table" id="table-mappings">
                     <thead>
                         <tr>
-                            <th style="width: 45px;">Id</th>
-                            <th>Value</th>
-                            <th>Description</th>
-                            <th>Input Type</th>
-                            <th>Shortcut / Action</th>
-                            <th>Channel</th>
-                            <th>Note / CC</th>
-                            <th>Delay ms</th>
-                            <th>Trigger</th>
+                            <th scope="col" style="width: 45px;">Id</th>
+                            <th scope="col">Value</th>
+                            <th scope="col">Description</th>
+                            <th scope="col">Input Type</th>
+                            <th scope="col">Shortcut / Action</th>
+                            <th scope="col">Channel</th>
+                            <th scope="col">Note / CC</th>
+                            <th scope="col">Delay ms</th>
+                            <th scope="col">Trigger</th>
                         </tr>
                     </thead>
                     <tbody id="tbody-mappings">
@@ -560,8 +686,8 @@
 
             <!-- BARRA INFERIOR (Acciones de lista) -->
             <div class="bottom-bar">
-                <button class="btn-add-rule" id="btn-add-row" title="Añadir nueva regla de mapeo">+</button>
-                <div class="status-progress-track">
+                <button type="button" class="btn-add-rule" id="btn-add-row" aria-label="Añadir nueva regla de mapeo" title="Añadir nueva regla de mapeo">+</button>
+                <div class="status-progress-track" aria-hidden="true">
                     <div class="status-progress-fill"></div>
                 </div>
             </div>
@@ -571,7 +697,7 @@
         <aside class="detail-inspector" id="inspector-panel">
             <!-- ENABLED -->
             <div class="inspector-row">
-                <label class="inspector-label">Enabled</label>
+                <label class="inspector-label" for="field-enabled">Enabled</label>
                 <div class="inspector-control" style="justify-content: flex-end;">
                     <label class="switch">
                         <input type="checkbox" id="field-enabled" checked>
@@ -582,7 +708,7 @@
 
             <!-- INPUT TYPE -->
             <div class="inspector-row">
-                <label class="inspector-label">Input Type</label>
+                <label class="inspector-label" for="field-input-type">Input Type</label>
                 <div class="inspector-control">
                     <select class="inspector-select" id="field-input-type">
                         <option value="cc">Midi Control Value (CC)</option>
@@ -595,15 +721,15 @@
 
             <!-- MIDI LEARN -->
             <div class="inspector-row">
-                <label class="inspector-label">Midi</label>
+                <span class="inspector-label">Midi</span>
                 <div class="inspector-control">
-                    <button class="btn-learn" id="btn-learn-midi">LEARN</button>
+                    <button type="button" class="btn-learn" id="btn-learn-midi" aria-pressed="false">LEARN</button>
                 </div>
             </div>
 
             <!-- CHANNEL -->
             <div class="inspector-row">
-                <label class="inspector-label">Channel</label>
+                <label class="inspector-label" for="field-channel">Channel</label>
                 <div class="inspector-control">
                     <input type="number" id="field-channel" min="1" max="16" value="1">
                 </div>
@@ -611,7 +737,7 @@
 
             <!-- NOTE / CC NUMBER -->
             <div class="inspector-row">
-                <label class="inspector-label" id="label-note-cc">Note / CC</label>
+                <label class="inspector-label" id="label-note-cc" for="field-note">Note / CC</label>
                 <div class="inspector-control">
                     <input type="number" id="field-note" min="0" max="127" value="118">
                 </div>
@@ -619,7 +745,7 @@
 
             <!-- TRIGGER CONDITION -->
             <div class="inspector-row">
-                <label class="inspector-label">Trigger</label>
+                <label class="inspector-label" for="field-trigger-cond">Trigger</label>
                 <div class="inspector-control">
                     <select class="inspector-select" id="field-trigger-cond">
                         <option value="above">Above value:</option>
@@ -631,7 +757,7 @@
             </div>
 
             <div class="inspector-row">
-                <label class="inspector-label">Trigger Val</label>
+                <label class="inspector-label" for="field-trigger-val">Trigger Val</label>
                 <div class="inspector-control">
                     <input type="number" id="field-trigger-val" min="0" max="127" value="63">
                 </div>
@@ -639,14 +765,14 @@
 
             <!-- SHORTCUT LEARN -->
             <div class="inspector-row">
-                <label class="inspector-label">Shortcut</label>
+                <span class="inspector-label">Shortcut</span>
                 <div class="inspector-control">
-                    <button class="btn-learn" id="btn-learn-shortcut">LEARN</button>
+                    <button type="button" class="btn-learn" id="btn-learn-shortcut" aria-pressed="false">LEARN</button>
                 </div>
             </div>
 
             <div class="inspector-row">
-                <label class="inspector-label"></label>
+                <span class="inspector-label" aria-hidden="true"></span>
                 <div class="inspector-control">
                     <div class="shortcut-badge" id="display-shortcut">command + [</div>
                 </div>
@@ -654,7 +780,7 @@
 
             <!-- DELAY MS -->
             <div class="inspector-row">
-                <label class="inspector-label">Delay ms</label>
+                <label class="inspector-label" for="field-delay">Delay ms</label>
                 <div class="inspector-control">
                     <input type="number" id="field-delay" min="0" max="5000" value="0">
                 </div>
@@ -662,7 +788,7 @@
 
             <!-- MIDI OUT FEEDBACK -->
             <div class="inspector-row">
-                <label class="inspector-label">Midi Out</label>
+                <label class="inspector-label" for="field-midi-out">Midi Out</label>
                 <div class="inspector-control" style="justify-content: flex-end;">
                     <label class="switch">
                         <input type="checkbox" id="field-midi-out">
@@ -673,7 +799,7 @@
 
             <!-- DESCRIPTION -->
             <div class="inspector-row">
-                <label class="inspector-label">Description</label>
+                <label class="inspector-label" for="field-description">Description</label>
                 <div class="inspector-control">
                     <input type="text" id="field-description" value="Prev Item">
                 </div>
@@ -717,13 +843,14 @@
 
         // RENDERIZADO DE TABLA MASTER
         function renderTable() {
-            tbody.innerHTML = '';
+            tbody.replaceChildren();
             mappingRules.forEach(rule => {
                 const tr = document.createElement('tr');
                 if (rule.id === selectedId) {
                     tr.classList.add('selected');
+                    tr.setAttribute('aria-selected', 'true');
                 }
-                tr.onclick = () => selectRule(rule.id);
+                tr.addEventListener('click', () => selectRule(rule.id));
 
                 const tdId = document.createElement('td');
                 tdId.textContent = String(rule.id);
@@ -872,6 +999,7 @@
                 activeShortcutHandler = null;
             }
             btnLearnShortcut.classList.remove('listening');
+            btnLearnShortcut.setAttribute('aria-pressed', 'false');
             btnLearnShortcut.textContent = "LEARN";
             isLearningShortcut = false;
         }
@@ -883,6 +1011,7 @@
             stopShortcutLearn();
             isLearningShortcut = true;
             btnLearnShortcut.classList.add('listening');
+            btnLearnShortcut.setAttribute('aria-pressed', 'true');
             btnLearnShortcut.textContent = "PRESIONA TECLA...";
 
             activeShortcutHandler = (e) => {
@@ -1055,10 +1184,13 @@
         }
 
         function renderHardwareMenu() {
-            deviceMenuList.innerHTML = '';
+            const items = [];
             hardwareDevices.forEach(dev => {
+                const isSelected = !!(currentActiveDevice && dev.id === currentActiveDevice.id);
                 const li = document.createElement('li');
-                li.className = 'device-menu-item' + (currentActiveDevice && dev.id === currentActiveDevice.id ? ' active' : '');
+                li.className = 'device-menu-item' + (isSelected ? ' active' : '');
+                li.setAttribute('role', 'option');
+                li.setAttribute('aria-selected', String(isSelected));
                 
                 const divInfo = document.createElement('div');
                 divInfo.className = 'device-item-info';
@@ -1075,24 +1207,31 @@
                 divInfo.appendChild(spanPort);
                 li.appendChild(divInfo);
 
-                if (currentActiveDevice && dev.id === currentActiveDevice.id) {
+                if (isSelected) {
                     const badge = document.createElement('span');
                     badge.className = 'device-badge-active-dot';
+                    badge.setAttribute('aria-hidden', 'true');
                     li.appendChild(badge);
                 }
 
-                li.onclick = (e) => {
+                li.addEventListener('click', (e) => {
                     e.stopPropagation();
                     selectHardwareDevice(dev);
-                };
-                deviceMenuList.appendChild(li);
+                });
+                items.push(li);
             });
+            deviceMenuList.replaceChildren(...items);
+        }
+
+        function setDeviceMenuOpen(isOpen) {
+            deviceMenuDropdown.classList.toggle('open', isOpen);
+            btnDeviceSelect.setAttribute('aria-expanded', String(!!isOpen));
         }
 
         function selectHardwareDevice(dev) {
             currentActiveDevice = dev;
             activeDeviceName.textContent = dev.name;
-            deviceMenuDropdown.classList.remove('open');
+            setDeviceMenuOpen(false);
             renderHardwareMenu();
 
             if (wsConnected && dev.type === 'input') {
@@ -1102,7 +1241,7 @@
 
         btnDeviceSelect.addEventListener('click', (e) => {
             e.stopPropagation();
-            deviceMenuDropdown.classList.toggle('open');
+            setDeviceMenuOpen(!deviceMenuDropdown.classList.contains('open'));
         });
 
         if (btnRefreshHardware) {
@@ -1115,8 +1254,8 @@
         }
 
         document.addEventListener('click', (e) => {
-            if (!deviceMenuDropdown.contains(e.target) && e.target !== btnDeviceSelect) {
-                deviceMenuDropdown.classList.remove('open');
+            if (!deviceMenuDropdown.contains(e.target) && !btnDeviceSelect.contains(e.target)) {
+                setDeviceMenuOpen(false);
             }
         });
 
@@ -1157,6 +1296,7 @@
         }
 
         function updateLearnButtonUI() {
+            btnLearnMidi.setAttribute('aria-pressed', String(isLearningMidi));
             if (isLearningMidi) {
                 btnLearnMidi.classList.add('listening');
                 btnLearnMidi.textContent = "ESCUCHANDO...";

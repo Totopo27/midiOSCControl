@@ -23,21 +23,20 @@ async function testFrontendAudit() {
     const distIndexHtml = fs.readFileSync(distIndexPath, 'utf-8');
     const studioHtml = fs.readFileSync(studioHtmlPath, 'utf-8');
 
-    // --- TEST 1: Eliminación de innerHTML en handlers de telemetría (Web + Desktop) ---
-    console.log('[TEST 1] Inspeccionando HTMLs para descartar innerHTML en telemetría y tablas...');
-    for (const [name, html] of [['midiosc_monitor.html', monitorHtml], ['dist/index.html', distIndexHtml]]) {
-        const hasUnsafeTelemetryInnerHtml = /handleTelemetry[\s\S]*?tr\.innerHTML\s*=/m.test(html) ||
-                                           /handleOscTelemetry[\s\S]*?tr\.innerHTML\s*=/m.test(html);
-        assert.strictEqual(hasUnsafeTelemetryInnerHtml, false, `${name}: handleTelemetry y handleOscTelemetry no deben usar innerHTML`);
+    // --- TEST 1: Erradicación total de innerHTML (Web + Desktop + Studio) ---
+    console.log('[TEST 1] Inspeccionando HTMLs para descartar cualquier uso de innerHTML...');
+    for (const [name, html] of [
+        ['midiosc_monitor.html', monitorHtml],
+        ['dist/index.html', distIndexHtml],
+        ['midi_shortcut_studio.html', studioHtml]
+    ]) {
+        assert.strictEqual(/\.innerHTML\s*=/.test(html), false, `${name} no debe usar asignaciones innerHTML (usar replaceChildren/DOM API)`);
+        assert.ok(html.includes('replaceChildren('), `${name} debe usar element.replaceChildren() para limpieza atómica del DOM`);
     }
+    console.log('  -> Telemetría, selectores y tablas migrados al 100% a textContent / replaceChildren / DOM API.');
 
-    const hasUnsafeTableInnerHtml = /renderTable[\s\S]*?tr\.innerHTML\s*=/m.test(studioHtml) ||
-                                   /renderHardwareMenu[\s\S]*?li\.innerHTML\s*=/m.test(studioHtml);
-    assert.strictEqual(hasUnsafeTableInnerHtml, false, 'midi_shortcut_studio.html: renderTable y renderHardwareMenu no deben usar innerHTML');
-    console.log('  -> Telemetría y tablas migradas al 100% a textContent / DOM API.');
-
-    // --- TEST 2: Cero atributos HTML inline on*= (CSP strict) y sin Google Fonts ---
-    console.log('[TEST 2] Verificando ausencia de handlers inline HTML y dependencias externas...');
+    // --- TEST 2: Cero atributos HTML inline on*=, sin CDN externas y estándares Modern Web ---
+    console.log('[TEST 2] Verificando ausencia de handlers inline HTML, fuentes externas y estándares modernos...');
     const inlineEventRe = /\son(?:click|change|input|submit|keydown|keyup|load|error)\s*=/i;
     for (const [name, html] of [
         ['midiosc_monitor.html', monitorHtml],
@@ -47,9 +46,12 @@ async function testFrontendAudit() {
         assert.strictEqual(inlineEventRe.test(html), false, `${name} no debe contener handlers inline HTML bloqueables por CSP`);
         assert.strictEqual(html.includes('fonts.googleapis.com'), false, `${name} no debe depender de Google Fonts externas en directo`);
         assert.ok(html.includes('tauri.localhost'), `${name} debe normalizar hostname tauri.localhost para WebSocket`);
+        assert.ok(html.includes('<meta name="color-scheme"'), `${name} debe declarar <meta name="color-scheme"> en <head>`);
+        assert.ok(html.includes(':focus-visible'), `${name} debe definir anillos accesibles :focus-visible`);
+        assert.ok(html.includes('prefers-reduced-motion'), `${name} debe respetar preferencia prefers-reduced-motion`);
     }
     assert.strictEqual(fs.existsSync(mockupPath), false, 'dist/mockup_shift_matrix.html debe estar eliminado del bundle');
-    console.log('  -> Cero inline handlers, cero fuentes externas, tauri.localhost normalizado y mockup eliminado.');
+    console.log('  -> Cero inline handlers, cero fuentes externas, tauri.localhost normalizado, color-scheme/focus/motion OK y mockup eliminado.');
 
     // --- TEST 3: Seguridad de directo en consola (PANIC, keydown en inputs, system events) ---
     console.log('[TEST 3] Verificando integridad de PANIC, keydown seguro y telemetría de sistema...');
