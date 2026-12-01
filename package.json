@@ -23,6 +23,8 @@
     "test:phase6": "node test_fase6_routing.js",
     "test:phase7": "node test_fase7_shift.js",
     "test:phase8": "node test_fase8_virtual_proxy.js",
+    "sync:ui": "node -e \"require('fs').copyFileSync('midiosc_monitor.html', 'dist/index.html')\"",
+    "audit:rust": "cargo audit --file src-tauri/Cargo.lock",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"

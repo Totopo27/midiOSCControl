@@ -34,13 +34,16 @@ async function testTauriAudit() {
     // --- TEST 2: Verificación del Frontend Empaquetado (dist/) ---
     console.log('[TEST 2] Verificando frontend empaquetado dist/index.html...');
     const distIndexPath = path.join(__dirname, 'dist', 'index.html');
+    const monitorPath = path.join(__dirname, 'midiosc_monitor.html');
     const mockupPath = path.join(__dirname, 'dist', 'mockup_shift_matrix.html');
     assert.strictEqual(fs.existsSync(distIndexPath), true, 'dist/index.html debe existir');
     assert.strictEqual(fs.existsSync(mockupPath), false, 'dist/mockup_shift_matrix.html no debe incluirse en el bundle');
     const distHtml = fs.readFileSync(distIndexPath, 'utf-8');
+    const monitorHtml = fs.readFileSync(monitorPath, 'utf-8');
+    assert.strictEqual(distHtml, monitorHtml, 'dist/index.html debe estar sincronizado con midiosc_monitor.html (ejecuta npm run sync:ui)');
     const inlineEventRe = /\son(?:click|change|input|submit|keydown|keyup|load|error)\s*=/i;
     assert.strictEqual(inlineEventRe.test(distHtml), false, 'dist/index.html no debe contener handlers inline bloqueados por CSP');
-    console.log('  -> Bundle dist/ verificado sin mockups ni handlers inline.');
+    console.log('  -> Bundle dist/ sincronizado con midiosc_monitor.html, sin mockups ni handlers inline.');
 
     // --- TEST 3: Principio de Mínimo Privilegio en Capabilities IPC ---
     console.log('[TEST 3] Verificando permisos IPC en capabilities/default.json...');

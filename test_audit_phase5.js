@@ -63,6 +63,39 @@ async function testSupplyChainAndSecretsAudit() {
     assert.strictEqual(cargoTomlContent.includes('description = "A Tauri App"'), false, 'src-tauri/Cargo.toml no debe conservar description plantilla');
     console.log('  -> Lockfiles (npm + Cargo) y cableado de suite completos.');
 
+    let hasCargoAudit = false;
+    try {
+        execSync('cargo audit --version', { stdio: 'pipe' });
+        hasCargoAudit = true;
+    } catch (_) {
+        hasCargoAudit = false;
+    }
+
+    if (hasCargoAudit) {
+        let cargoAuditRaw = '';
+        try {
+            cargoAuditRaw = execSync('cargo audit --file src-tauri/Cargo.lock --json', { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
+        } catch (err) {
+            if (err.stdout) {
+                cargoAuditRaw = err.stdout;
+            } else {
+                throw err;
+            }
+        }
+        const cargoAuditJson = JSON.parse(cargoAuditRaw);
+        const vulnCount = (cargoAuditJson.vulnerabilities && typeof cargoAuditJson.vulnerabilities.count === 'number')
+            ? cargoAuditJson.vulnerabilities.count
+            : (Array.isArray(cargoAuditJson.vulnerabilities?.list) ? cargoAuditJson.vulnerabilities.list.length : 0);
+        const rawWarnings = cargoAuditJson.warnings || {};
+        const warnCount = Array.isArray(rawWarnings)
+            ? rawWarnings.length
+            : Object.values(rawWarnings).reduce((acc, val) => acc + (Array.isArray(val) ? val.length : 1), 0);
+        assert.strictEqual(vulnCount, 0, `No debe haber vulnerabilidades conocidas en src-tauri/Cargo.lock (encontradas: ${vulnCount})`);
+        console.log(`  -> cargo audit: vulnerabilities=${vulnCount}, warnings=${warnCount}.`);
+    } else {
+        console.log('  -> cargo audit: no instalado en este entorno (omitido; ejecuta "npm run audit:rust" cuando esté disponible).');
+    }
+
     // --- TEST 2: Verificación de patrones sensibles y sintaxis en .gitignore ---
     console.log('[TEST 2] Verificando reglas de exclusión y sintaxis en .gitignore...');
     const gitignoreContent = fs.readFileSync(path.join(__dirname, '.gitignore'), 'utf-8');
