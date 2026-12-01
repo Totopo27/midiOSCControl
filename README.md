@@ -102,7 +102,12 @@ npm test
 #### Opción A: Modo Completo con Monitor Web (Recomendado para visualización e inspección)
 ```bash
 npm start
+# Para exponer el dashboard y WebSocket en LAN (ej. iPad/Tablet):
+node start.js --lan --ws-token=mi-secreto-de-show
+# Para autorizar destinos UDP OSC fuera de loopback (127.0.0.1 / localhost):
+node start.js --lan --ws-token=mi-secreto-de-show --allow-osc-host=192.168.1.50
 ```
+Por seguridad, `npm start` enlaza por defecto únicamente en loopback (`127.0.0.1`) con validación de `Origin` (anti-CSWSH), límite de frame WS (`maxPayload: 4096`), aislamiento por sesión multi-cliente y allowlist OSC local. Usa `--lan` explícitamente si conectas un iPad o tablet externa en la red local (recomendado junto con `--ws-token=<secreto>` o `WS_AUTH_TOKEN`).
 Abre la interfaz gráfica en navegador (`http://localhost:3000`) con vistas MIDI, OSC, Dual y Mapping Matrix.
 
 Al correr en terminal interactiva, la consola expone comandos de teclado con modificador de seguridad para evitar disparos accidentales durante la interpretación:

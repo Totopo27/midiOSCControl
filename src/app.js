@@ -5,12 +5,17 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const WebSocket = require('ws');
 const StreamProcessor = require('./processor');
 const TerminalMonitor = require('./midiosc_monitor');
 
 const HTTP_PORT = 3000;
 const WS_PORT = 8081;
+
+function sanitizeTerminal(val) {
+    return String(val ?? '').replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
+}
 
 function getLocalIP() {
     const interfaces = os.networkInterfaces();
@@ -28,26 +33,111 @@ const LOCAL_IP = getLocalIP();
 
 class LiveSentinelApp {
     constructor(options = {}) {
+        const allowLan = !!options.allowLan;
+        const resolvedHost = options.localOnly
+            ? '127.0.0.1'
+            : (options.host || (allowLan ? '0.0.0.0' : '127.0.0.1'));
+        const envOscHosts = process.env.ALLOWED_OSC_HOSTS
+            ? process.env.ALLOWED_OSC_HOSTS.split(',').map(s => s.trim()).filter(Boolean)
+            : [];
+        const optOscHosts = Array.isArray(options.allowedOscHosts) ? options.allowedOscHosts : [];
+        const allowedOscHosts = [...optOscHosts, ...envOscHosts];
+
         this.options = {
-            host: options.host || (options.localOnly ? '127.0.0.1' : '0.0.0.0'),
+            ...options,
+            host: resolvedHost,
+            localOnly: resolvedHost === '127.0.0.1',
+            allowLan,
             autoReconnect: options.autoReconnect !== false,
             pollIntervalMs: options.pollIntervalMs || 2500,
             httpPort: options.httpPort || parseInt(process.env.HTTP_PORT, 10) || HTTP_PORT,
             wsPort: options.wsPort || parseInt(process.env.WS_PORT, 10) || WS_PORT,
-            ...options
+            maxClients: options.maxClients || 32,
+            maxPayload: options.maxPayload || 4096,
+            maxSessions: options.maxSessions || 32,
+            wsToken: options.wsToken || process.env.WS_AUTH_TOKEN || null,
+            allowedOrigins: Array.isArray(options.allowedOrigins) ? options.allowedOrigins : [],
+            allowedOscHosts
         };
-        this.processor = new StreamProcessor();
+        this.processor = new StreamProcessor({
+            allowedOscHosts: this.options.allowedOscHosts,
+            maxSessions: this.options.maxSessions
+        });
         this.terminalMonitor = new TerminalMonitor();
         this.terminalMonitor.setSessionRegistry(this.processor.sessionRegistry);
         this.httpServer = null;
         this.wss = null;
         this.webClients = new Set();
+        this.sessionOwners = new Map(); // clientId -> ws
+        this.wsOwnedClients = new Map(); // ws -> Set<clientId>
         this.selectedChannel = 0; // Canal 1 por defecto
         this.isBypass = false; // Modo Rendimiento / Zero-Overhead (desacopla telemetría de UI)
         this.watchdogTimer = null;
         this.targetMidiIn = null;
         this.targetMidiIns = new Set();
         this.targetMidiOut = null;
+    }
+
+    _buildAllowedOrigins(httpPort, displayHost) {
+        const origins = new Set([
+            `http://127.0.0.1:${httpPort}`,
+            `http://localhost:${httpPort}`,
+            `http://${displayHost}:${httpPort}`,
+            `http://${LOCAL_IP}:${httpPort}`,
+            'http://tauri.localhost',
+            'https://tauri.localhost',
+            'tauri://localhost'
+        ]);
+        const extraOrigins = [
+            ...(Array.isArray(this.options.allowedOrigins) ? this.options.allowedOrigins : []),
+            ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : [])
+        ];
+        for (const o of extraOrigins) {
+            const trimmed = String(o || '').trim();
+            if (trimmed) origins.add(trimmed);
+        }
+        return origins;
+    }
+
+    _safeSend(ws, payload) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        try {
+            ws.send(payload);
+        } catch (_) {}
+    }
+
+    _verifyWsToken(req) {
+        const expected = this.options.wsToken;
+        if (!expected) return true;
+        let provided = null;
+        try {
+            const urlObj = new URL(req.url || '/', 'http://localhost');
+            provided = urlObj.searchParams.get('token');
+        } catch (_) {}
+        if (!provided && req.headers && req.headers.authorization) {
+            const auth = String(req.headers.authorization);
+            if (auth.startsWith('Bearer ')) {
+                provided = auth.slice(7).trim();
+            }
+        }
+        if (!provided && req.headers && req.headers['sec-websocket-protocol']) {
+            const protos = String(req.headers['sec-websocket-protocol']).split(',').map(s => s.trim());
+            const tokenProto = protos.find(p => p.startsWith('token.'));
+            if (tokenProto) provided = tokenProto.slice(6);
+            else if (protos[0]) provided = protos[0];
+        }
+        if (typeof provided !== 'string' || !provided) return false;
+        const a = Buffer.from(provided, 'utf8');
+        const b = Buffer.from(String(expected), 'utf8');
+        if (a.length !== b.length) return false;
+        return crypto.timingSafeEqual(a, b);
+    }
+
+    _canControlSession(ws, clientId) {
+        if (!ws || !clientId) return false;
+        if (ws._isDashboard) return true;
+        const owner = this.sessionOwners.get(clientId);
+        return !owner || owner === ws || owner.readyState !== WebSocket.OPEN;
     }
 
     _syncTargetMidiIn() {
@@ -72,9 +162,7 @@ class LiveSentinelApp {
     broadcastBypassStatus() {
         const payload = JSON.stringify({ type: 'bypass_status', enabled: this.isBypass });
         for (const ws of this.webClients) {
-            if (ws.readyState === WebSocket.OPEN) {
-                ws.send(payload);
-            }
+            this._safeSend(ws, payload);
         }
     }
 
@@ -84,9 +172,7 @@ class LiveSentinelApp {
             matrix: this.processor.midiRouter.getRoutingMatrix()
         });
         for (const ws of this.webClients) {
-            if (ws.readyState === WebSocket.OPEN) {
-                ws.send(payload);
-            }
+            this._safeSend(ws, payload);
         }
     }
 
@@ -96,9 +182,7 @@ class LiveSentinelApp {
             sessions: this.processor.sessionRegistry.listSessions()
         });
         for (const ws of this.webClients) {
-            if (ws.readyState === WebSocket.OPEN) {
-                ws.send(payload);
-            }
+            this._safeSend(ws, payload);
         }
     }
 
@@ -122,7 +206,7 @@ class LiveSentinelApp {
                 const resOut = await this.processor.midiRouter.openOutput(portToOpen);
                 this.targetMidiOut = resOut.name;
             } catch (err) {
-                console.warn(`[MIDI] No se pudo abrir salida por defecto "${portToOpen}": ${err.message}. Podrás seleccionarla manualmente desde la consola.`);
+                console.warn(`[MIDI] No se pudo abrir salida por defecto "${sanitizeTerminal(portToOpen)}": ${sanitizeTerminal(err.message)}. Podrás seleccionarla manualmente desde la consola.`);
             }
         } else {
             this.targetMidiOut = targetMidi === 'none' ? 'none' : null;
@@ -143,7 +227,7 @@ class LiveSentinelApp {
                 this.targetMidiIn = resIn.name;
                 this.targetMidiIns = new Set(this.processor.midiRouter.getActiveInputNames());
             } catch (err) {
-                console.warn(`[MIDI] No se pudo abrir entrada "${targetMidiIn}": ${err.message}.`);
+                console.warn(`[MIDI] No se pudo abrir entrada "${sanitizeTerminal(targetMidiIn)}": ${sanitizeTerminal(err.message)}.`);
             }
         } else {
             this.targetMidiIn = targetMidiIn === 'none' ? 'none' : null;
@@ -166,11 +250,15 @@ class LiveSentinelApp {
             // Reenviar a clientes web que tengan el monitor abierto
             const payload = JSON.stringify({ type: 'telemetry', data: event });
             for (const ws of this.webClients) {
-                if (ws.readyState === WebSocket.OPEN) {
-                    ws.send(payload);
-                }
+                this._safeSend(ws, payload);
             }
         });
+
+        const HTTP_PORT = this.options.httpPort;
+        const WS_PORT = this.options.wsPort;
+        const bindHost = this.options.host;
+        const displayHost = (bindHost === '0.0.0.0') ? LOCAL_IP : bindHost;
+        const allowedOrigins = this._buildAllowedOrigins(HTTP_PORT, displayHost);
 
         // 1. Servidor HTTP
         this.httpServer = http.createServer((req, res) => {
@@ -180,24 +268,34 @@ class LiveSentinelApp {
             if (urlPath === '/api/devices') {
                 (async () => {
                     try {
-                        await this.processor.midiRouter.refresh();
-                    } catch (_) {}
-                    const outputs = this.processor.midiRouter.listOutputs();
-                    const inputs = this.processor.midiRouter.listInputs();
-                    const payload = JSON.stringify({
-                        type: 'device_inventory',
-                        outputs,
-                        inputs,
-                        activeOutput: this.processor.midiRouter.activeOutputName,
-                        activeInput: this.processor.midiRouter.activeInputName,
-                        activeInputs: this.processor.midiRouter.getActiveInputNames(),
-                        virtualProxy: this.processor.virtualProxy ? this.processor.virtualProxy.getStatus() : null
-                    });
-                    res.writeHead(200, {
-                        'Content-Type': 'application/json',
-                        'Access-Control-Allow-Origin': '*'
-                    });
-                    res.end(payload);
+                        try {
+                            await this.processor.midiRouter.refresh();
+                        } catch (_) {}
+                        const outputs = this.processor.midiRouter.listOutputs();
+                        const inputs = this.processor.midiRouter.listInputs();
+                        const payload = JSON.stringify({
+                            type: 'device_inventory',
+                            outputs,
+                            inputs,
+                            activeOutput: this.processor.midiRouter.activeOutputName,
+                            activeInput: this.processor.midiRouter.activeInputName,
+                            activeInputs: this.processor.midiRouter.getActiveInputNames(),
+                            virtualProxy: this.processor.virtualProxy ? this.processor.virtualProxy.getStatus() : null
+                        });
+                        const headers = { 'Content-Type': 'application/json' };
+                        const origin = req.headers.origin;
+                        if (origin && allowedOrigins.has(origin)) {
+                            headers['Access-Control-Allow-Origin'] = origin;
+                            headers['Vary'] = 'Origin';
+                        }
+                        res.writeHead(200, headers);
+                        res.end(payload);
+                    } catch (err) {
+                        if (!res.headersSent) {
+                            res.writeHead(500, { 'Content-Type': 'application/json' });
+                        }
+                        res.end(JSON.stringify({ type: 'error', message: 'Error al consultar dispositivos MIDI' }));
+                    }
                 })();
                 return;
             }
@@ -250,11 +348,6 @@ class LiveSentinelApp {
             });
         });
 
-        const HTTP_PORT = this.options.httpPort;
-        const WS_PORT = this.options.wsPort;
-        const bindHost = this.options.host;
-        const displayHost = (bindHost === '0.0.0.0') ? LOCAL_IP : bindHost;
-
         this.httpServer.on('error', (err) => {
             if (err.code === 'EADDRINUSE') {
                 console.warn(`[HTTP] Puerto ${HTTP_PORT} en uso, continuando con WebSocket.`);
@@ -268,11 +361,33 @@ class LiveSentinelApp {
         });
 
         // 2. Servidor WebSocket
-        this.wss = new WebSocket.Server({ port: WS_PORT, host: bindHost });
+        this.wss = new WebSocket.Server({
+            port: WS_PORT,
+            host: bindHost,
+            maxPayload: this.options.maxPayload,
+            verifyClient: (info, cb) => {
+                if (this.webClients.size >= this.options.maxClients) {
+                    return cb(false, 503, 'Too many clients');
+                }
+                if (info.origin && !allowedOrigins.has(info.origin)) {
+                    return cb(false, 403, 'Forbidden Origin');
+                }
+                if (!this._verifyWsToken(info.req)) {
+                    return cb(false, 401, 'Unauthorized');
+                }
+                return cb(true);
+            }
+        });
+        this.wss.on('error', (err) => {
+            console.error(`[WS] Error en servidor WebSocket: ${err.message}`);
+        });
         console.log(`[WS]   Ingesta y Telemetría: ws://${displayHost}:${WS_PORT}`);
 
-        this.wss.on('connection', (ws) => {
+        this.wss.on('connection', (ws, req) => {
+            ws.on('error', () => {});
+            ws._isDashboard = Boolean(req && req.headers && req.headers.origin && allowedOrigins.has(req.headers.origin));
             this.webClients.add(ws);
+            this.wsOwnedClients.set(ws, new Set());
 
             // Enviar inventario de dispositivos conectados al recién conectado
             this.sendDeviceInventory(ws);
@@ -280,7 +395,7 @@ class LiveSentinelApp {
             ws.on('message', async (data) => {
                 try {
                     // Limitar tamaño de mensaje para prevenir DoS por memoria
-                    if (data.length > 4096) return;
+                    if (data.length > this.options.maxPayload) return;
 
                     const msg = JSON.parse(data);
 
@@ -293,34 +408,34 @@ class LiveSentinelApp {
                             target: this.processor.shiftEngine.learnTarget
                         });
                         for (const client of this.webClients) {
-                            if (client.readyState === WebSocket.OPEN) {
-                                client.send(reply);
-                            }
+                            this._safeSend(client, reply);
                         }
                         return;
                     }
 
                     if (msg.type === 'get_devices') {
-                        (async () => {
-                            try {
-                                await this.processor.midiRouter.refresh();
-                            } catch (_) {}
-                            this.sendDeviceInventory(ws);
-                            ws.send(JSON.stringify({ type: 'bypass_status', enabled: this.isBypass }));
-                            ws.send(JSON.stringify({ type: 'routing_matrix', matrix: this.processor.midiRouter.getRoutingMatrix() }));
-                            ws.send(JSON.stringify({ type: 'virtual_proxy_status', status: this.processor.virtualProxy.getStatus() }));
-                        })();
+                        try {
+                            await this.processor.midiRouter.refresh();
+                        } catch (_) {}
+                        this.sendDeviceInventory(ws);
+                        this._safeSend(ws, JSON.stringify({ type: 'bypass_status', enabled: this.isBypass }));
+                        this._safeSend(ws, JSON.stringify({ type: 'routing_matrix', matrix: this.processor.midiRouter.getRoutingMatrix() }));
+                        this._safeSend(ws, JSON.stringify({ type: 'virtual_proxy_status', status: this.processor.virtualProxy.getStatus() }));
                         return;
                     }
 
                     if (msg.type === 'get_virtual_proxy') {
-                        ws.send(JSON.stringify({ type: 'virtual_proxy_status', status: this.processor.virtualProxy.getStatus() }));
+                        this._safeSend(ws, JSON.stringify({ type: 'virtual_proxy_status', status: this.processor.virtualProxy.getStatus() }));
                         return;
                     }
 
                     if (msg.type === 'set_routing') {
                         // msg: { target: 'hardware' | 'osc' | 'app_b', direction: 'out', allowed: false }
                         if (msg.target && msg.direction !== undefined && msg.allowed !== undefined) {
+                            if (!this.processor.midiRouter.hasRouteTarget(msg.target)) {
+                                this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Destino de ruteo no permitido.' }));
+                                return;
+                            }
                             this.processor.midiRouter.setRoutePermission(msg.target, msg.direction, msg.allowed);
                             if (msg.target === 'hardware' && msg.direction === 'out' && !msg.allowed) {
                                 // Si se desactiva el dispatch MIDI, desenganchar salida física activa
@@ -339,6 +454,10 @@ class LiveSentinelApp {
 
                     if (msg.type === 'register_client') {
                         try {
+                            if (!this._canControlSession(ws, msg.clientId)) {
+                                this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Sesión protegida por otro cliente activo.' }));
+                                return;
+                            }
                             const result = this.processor.sessionRegistry.registerClient(msg.clientId, {
                                 label: msg.label,
                                 midiChannel: msg.midiChannel,
@@ -346,29 +465,43 @@ class LiveSentinelApp {
                                 oscHost: msg.oscHost,
                                 oscPrefix: msg.oscPrefix
                             });
-                            ws.send(JSON.stringify({
+                            if (!ws._isDashboard) {
+                                this.sessionOwners.set(msg.clientId, ws);
+                                const owned = this.wsOwnedClients.get(ws);
+                                if (owned) owned.add(msg.clientId);
+                            }
+                            this._safeSend(ws, JSON.stringify({
                                 type: 'client_registered',
                                 session: result.session,
                                 conflicts: result.conflicts
                             }));
                             this.broadcastSessionsList();
                         } catch (err) {
-                            ws.send(JSON.stringify({ type: 'error', message: err.message }));
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: err.message }));
                         }
                         return;
                     }
 
                     if (msg.type === 'unregister_client') {
                         if (msg.clientId) {
+                            if (!this._canControlSession(ws, msg.clientId)) {
+                                this._safeSend(ws, JSON.stringify({ type: 'error', message: 'No autorizado para desconectar esta sesión.' }));
+                                return;
+                            }
                             this.processor.panicClient(msg.clientId);
                             this.processor.sessionRegistry.unregisterClient(msg.clientId);
+                            const owner = this.sessionOwners.get(msg.clientId);
+                            if (owner && this.wsOwnedClients.has(owner)) {
+                                this.wsOwnedClients.get(owner).delete(msg.clientId);
+                            }
+                            this.sessionOwners.delete(msg.clientId);
                             this.broadcastSessionsList();
                         }
                         return;
                     }
 
                     if (msg.type === 'get_sessions') {
-                        ws.send(JSON.stringify({
+                        this._safeSend(ws, JSON.stringify({
                             type: 'sessions_list',
                             sessions: this.processor.sessionRegistry.listSessions()
                         }));
@@ -395,7 +528,7 @@ class LiveSentinelApp {
                             }
                             this.broadcastDeviceInventory();
                         } catch (e) {
-                            ws.send(JSON.stringify({ type: 'error', message: e.message }));
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
                         }
                         return;
                     }
@@ -413,7 +546,7 @@ class LiveSentinelApp {
                             }
                             this.broadcastDeviceInventory();
                         } catch (e) {
-                            ws.send(JSON.stringify({ type: 'error', message: e.message }));
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
                         }
                         return;
                     }
@@ -432,7 +565,7 @@ class LiveSentinelApp {
                             this._syncTargetMidiIn();
                             this.broadcastDeviceInventory();
                         } catch (e) {
-                            ws.send(JSON.stringify({ type: 'error', message: e.message }));
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
                         }
                         return;
                     }
@@ -445,12 +578,30 @@ class LiveSentinelApp {
                             this._syncTargetMidiIn();
                             this.broadcastDeviceInventory();
                         } catch (e) {
-                            ws.send(JSON.stringify({ type: 'error', message: e.message }));
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
                         }
                         return;
                     }
 
                     if (msg.type === 'midi') {
+                        if (msg.event === 'panic') {
+                            if (msg.clientId) {
+                                if (!this._canControlSession(ws, msg.clientId)) {
+                                    this._safeSend(ws, JSON.stringify({ type: 'error', message: 'No autorizado para silenciar esta sesión.' }));
+                                    return;
+                                }
+                                this.processor.panicClient(msg.clientId);
+                            } else {
+                                this.processor.panic();
+                            }
+                            return;
+                        }
+
+                        if (msg.clientId && !this._canControlSession(ws, msg.clientId)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'No autorizado para emitir en esta sesión.' }));
+                            return;
+                        }
+
                         const rawCh = parseInt(msg.channel, 10);
                         const ch = (!isNaN(rawCh) && rawCh >= 1 && rawCh <= 16) ? (rawCh - 1) : this.selectedChannel;
 
@@ -465,15 +616,13 @@ class LiveSentinelApp {
                             this.processor.dispatchNoteOn(ch, rawNote, vel, msg);
                         } else if (msg.event === 'noteoff') {
                             this.processor.dispatchNoteOff(ch, rawNote, msg);
-                        } else if (msg.event === 'panic') {
-                            if (msg.clientId) {
-                                this.processor.panicClient(msg.clientId);
-                            } else {
-                                this.processor.panic();
-                            }
                         }
                     } else if (msg.type === 'panic') {
                         if (msg.clientId) {
+                            if (!this._canControlSession(ws, msg.clientId)) {
+                                this._safeSend(ws, JSON.stringify({ type: 'error', message: 'No autorizado para silenciar esta sesión.' }));
+                                return;
+                            }
                             this.processor.panicClient(msg.clientId);
                         } else {
                             this.processor.panic();
@@ -486,7 +635,8 @@ class LiveSentinelApp {
                                     ? msg.message 
                                     : Buffer.from(Array.isArray(msg.message) || typeof msg.message === 'string' ? msg.message : []);
                                 const targetIp = typeof msg.ip === 'string' ? msg.ip : null;
-                                const targetPort = !isNaN(parseInt(msg.port, 10)) ? parseInt(msg.port, 10) : null;
+                                const hasExplicitPort = msg.port !== undefined && msg.port !== null && msg.port !== '';
+                                const targetPort = hasExplicitPort ? Number(msg.port) : null;
                                 this.processor.dispatchRawOsc(oscBuf, targetIp, targetPort, msg.appId || 'app_a');
                             } catch (err) {
                                 // Ignorar silenciosamente paquetes corruptos sin tumbar el WebSocket
@@ -500,6 +650,22 @@ class LiveSentinelApp {
 
             ws.on('close', () => {
                 this.webClients.delete(ws);
+                const owned = this.wsOwnedClients.get(ws);
+                let removedAny = false;
+                if (owned && owned.size > 0) {
+                    for (const cid of owned) {
+                        if (this.sessionOwners.get(cid) === ws) {
+                            this.processor.panicClient(cid);
+                            this.processor.sessionRegistry.unregisterClient(cid);
+                            this.sessionOwners.delete(cid);
+                            removedAny = true;
+                        }
+                    }
+                }
+                this.wsOwnedClients.delete(ws);
+                if (removedAny) {
+                    this.broadcastSessionsList();
+                }
             });
         });
 
@@ -535,7 +701,7 @@ class LiveSentinelApp {
                         if (portToOpen && portToOpen !== outActive) {
                             try {
                                 await this.processor.midiRouter.openOutput(portToOpen);
-                                console.log(`[WATCHDOG::HW] Salida MIDI reconectada: "${portToOpen}"`);
+                                console.log(`[WATCHDOG::HW] Salida MIDI reconectada: "${sanitizeTerminal(portToOpen)}"`);
                                 stateChanged = true;
                             } catch (_) {}
                         }
@@ -565,7 +731,7 @@ class LiveSentinelApp {
                             if (exists) {
                                 try {
                                     await this.processor.midiRouter.enableInput(targetName);
-                                    console.log(`[WATCHDOG::HW] Entrada MIDI reconectada: "${targetName}"`);
+                                    console.log(`[WATCHDOG::HW] Entrada MIDI reconectada: "${sanitizeTerminal(targetName)}"`);
                                     stateChanged = true;
                                 } catch (_) {}
                             }
@@ -581,7 +747,7 @@ class LiveSentinelApp {
                         if (inToOpen && inToOpen !== inActive) {
                             try {
                                 await this.processor.midiRouter.openInput(inToOpen);
-                                console.log(`[WATCHDOG::HW] Entrada MIDI reconectada: "${inToOpen}"`);
+                                console.log(`[WATCHDOG::HW] Entrada MIDI reconectada: "${sanitizeTerminal(inToOpen)}"`);
                                 stateChanged = true;
                             } catch (_) {}
                         }
@@ -598,7 +764,7 @@ class LiveSentinelApp {
     }
 
     sendDeviceInventory(ws) {
-        if (ws.readyState !== WebSocket.OPEN) return;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
         try {
             const outputs = this.processor.midiRouter.listOutputs();
             const inputs = this.processor.midiRouter.listInputs();
@@ -612,7 +778,7 @@ class LiveSentinelApp {
                 activeInputs,
                 virtualProxy: this.processor.virtualProxy ? this.processor.virtualProxy.getStatus() : null
             });
-            ws.send(payload);
+            this._safeSend(ws, payload);
         } catch (e) {}
     }
 
@@ -647,7 +813,7 @@ class LiveSentinelApp {
             inv.inputs.forEach((inp, idx) => {
                 const isActive = inv.activeInputs && inv.activeInputs.includes(inp.name);
                 const statusTag = isActive ? ' [ACTIVO *]' : ' [inactivo]';
-                console.log(`  [${idx}] ${inp.name}${statusTag}`);
+                console.log(`  [${idx}] ${sanitizeTerminal(inp.name)}${statusTag}`);
             });
         }
 
@@ -658,7 +824,7 @@ class LiveSentinelApp {
             inv.outputs.forEach((out, idx) => {
                 const isActive = inv.activeOutput && inv.activeOutput === out.name;
                 const statusTag = isActive ? ' [ACTIVO *]' : ' [inactivo]';
-                console.log(`  [${idx}] ${out.name}${statusTag}`);
+                console.log(`  [${idx}] ${sanitizeTerminal(out.name)}${statusTag}`);
             });
         }
         console.log('================================================================\n');

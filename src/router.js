@@ -4,6 +4,12 @@
  */
 const JZZ = require('jzz');
 
+const ALLOWED_ROUTING_TARGETS = new Set(['hardware', 'app_a', 'app_b', 'daw_virtual_proxy', 'osc']);
+
+function sanitizeTerminal(val) {
+    return String(val ?? '').replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
+}
+
 class MidiRouter {
     constructor() {
         this.midi = null;
@@ -18,13 +24,12 @@ class MidiRouter {
         // 'hardware': { allowIn: true, allowOut: true }
         // 'app_a':    { allowIn: true, allowOut: true } (DAW con envío y retorno permitido)
         // 'app_b':    { allowIn: true, allowOut: false } (App que recibe de HW pero no puede enviar retorno al HW)
-        this.routingMatrix = {
-            hardware:          { allowIn: true, allowOut: true },
-            app_a:             { allowIn: true, allowOut: true },
-            app_b:             { allowIn: true, allowOut: false },
-            daw_virtual_proxy: { allowIn: true, allowOut: true },
-            osc:               { allowIn: true, allowOut: true }
-        };
+        this.routingMatrix = Object.create(null);
+        this.routingMatrix.hardware =          { allowIn: true, allowOut: true };
+        this.routingMatrix.app_a =             { allowIn: true, allowOut: true };
+        this.routingMatrix.app_b =             { allowIn: true, allowOut: false };
+        this.routingMatrix.daw_virtual_proxy = { allowIn: true, allowOut: true };
+        this.routingMatrix.osc =               { allowIn: true, allowOut: true };
     }
 
     get activeInput() {
@@ -47,33 +52,45 @@ class MidiRouter {
         return this.activeInputs.has(name);
     }
 
+    hasRouteTarget(target) {
+        return typeof target === 'string' && ALLOWED_ROUTING_TARGETS.has(target);
+    }
+
     setRoutePermission(target, direction, allowed) {
-        if (!this.routingMatrix[target]) {
-            this.routingMatrix[target] = { allowIn: true, allowOut: true };
+        if (!this.hasRouteTarget(target)) {
+            return null;
         }
         if (direction === 'in' || direction === 'out') {
             const key = direction === 'in' ? 'allowIn' : 'allowOut';
             this.routingMatrix[target][key] = !!allowed;
         }
-        return this.routingMatrix[target];
+        return { ...this.routingMatrix[target] };
     }
 
     getRoutingMatrix() {
-        return { ...this.routingMatrix };
+        const clone = {};
+        for (const target of ALLOWED_ROUTING_TARGETS) {
+            clone[target] = { ...this.routingMatrix[target] };
+        }
+        return clone;
     }
 
     isRouteAllowed(source, destination) {
-        // 1. Si source es una aplicación (ej. app_a, app_b):
-        // allowOut de la app determina si tiene permiso de enviar datos hacia el destino
-        if (this.routingMatrix[source]) {
+        // 1. Validar fuente (permitir 'system' como entidad interna; fail-closed para orígenes desconocidos)
+        if (source !== 'system') {
+            if (!this.hasRouteTarget(source)) {
+                return false;
+            }
             if (this.routingMatrix[source].allowOut === false) {
                 return false;
             }
         }
 
-        // 2. Si destination es un receptor (ej. hardware u osc):
-        // allowOut del hardware/osc determina si la salida física o red está habilitada
-        if (this.routingMatrix[destination]) {
+        // 2. Validar destino (permitir 'system' como destino interno; fail-closed para destinos desconocidos)
+        if (destination !== 'system') {
+            if (!this.hasRouteTarget(destination)) {
+                return false;
+            }
             if (this.routingMatrix[destination].allowOut === false) {
                 return false;
             }
@@ -306,7 +323,7 @@ class MidiRouter {
                 try {
                     await this.enableInput(name);
                 } catch (e) {
-                    console.warn(`[ROUTER] Error al habilitar entrada "${name}": ${e.message}`);
+                    console.warn(`[ROUTER] Error al habilitar entrada "${sanitizeTerminal(name)}": ${sanitizeTerminal(e.message)}`);
                 }
             }
         }
@@ -476,7 +493,10 @@ class MidiRouter {
     }
 
     async panic() {
-        if (!this.activeOutput) return;
+        if (!this.activeOutput) {
+            this.activeNotes.clear();
+            return;
+        }
 
         // 1. Apagar todas las notas registradas en memoria con salvaguarda Note-Off
         for (const [key] of this.activeNotes) {

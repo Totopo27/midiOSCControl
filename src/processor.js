@@ -10,12 +10,18 @@ const SessionRegistry = require('./session_manager');
 const { encodeOSCMessage } = require('./osc');
 
 class StreamProcessor {
-    constructor() {
+    constructor(options = {}) {
         this.midiRouter = new MidiRouter();
         this.shiftEngine = new ShiftEngine();
         this.virtualProxy = new VirtualMidiProxy();
-        this.sessionRegistry = new SessionRegistry();
+        this.sessionRegistry = new SessionRegistry({
+            allowedOscHosts: options.allowedOscHosts,
+            maxSessions: options.maxSessions
+        });
         this.udpClient = dgram.createSocket('udp4');
+        this.udpClient.on('error', (err) => {
+            console.warn(`[OSC/UDP] Error de socket UDP: ${err.message}`);
+        });
         this.oscTargets = []; // [{ host, port, pathPrefix }]
         this.listeners = [];  // Callbacks para observadores (monitor / UI)
 
@@ -148,7 +154,7 @@ class StreamProcessor {
             const oscBuffer = encodeOSCMessage('/mnote', 'ff', [noteFloat, velFloat]);
             for (let i = 0; i < this.oscTargets.length; i++) {
                 const target = this.oscTargets[i];
-                this.udpClient.send(oscBuffer, 0, oscBuffer.length, target.port, target.host);
+                this._sendUdp(oscBuffer, target.port, target.host);
             }
 
             this.notify({
@@ -202,7 +208,9 @@ class StreamProcessor {
             const session = this.sessionRegistry.getClient(clientId);
             effectiveChannel = session.zeroIndexedChannel;
             this.sessionRegistry.recordNoteOn(clientId, note);
-            sourceRoute = clientId;
+            if (this.midiRouter.hasRouteTarget(clientId)) {
+                sourceRoute = clientId;
+            }
         }
 
         // 1. Rama A: Envío Físico MIDI (Aislamiento de Retorno / Prevención de bucles)
@@ -228,13 +236,13 @@ class StreamProcessor {
             if (session) {
                 const oscPath = (session.oscPrefix || '') + '/mnote';
                 const oscBuffer = encodeOSCMessage(oscPath.startsWith('/') ? oscPath : '/' + oscPath, 'ff', [noteFloat, velFloat]);
-                this.udpClient.send(oscBuffer, 0, oscBuffer.length, session.oscPort, session.oscHost);
+                this._sendUdp(oscBuffer, session.oscPort, session.oscHost);
                 oscDelivered = true;
             } else {
                 const oscBuffer = encodeOSCMessage('/mnote', 'ff', [noteFloat, velFloat]);
                 for (let i = 0; i < this.oscTargets.length; i++) {
                     const target = this.oscTargets[i];
-                    this.udpClient.send(oscBuffer, 0, oscBuffer.length, target.port, target.host);
+                    this._sendUdp(oscBuffer, target.port, target.host);
                 }
                 oscDelivered = true;
             }
@@ -294,7 +302,9 @@ class StreamProcessor {
             const session = this.sessionRegistry.getClient(clientId);
             effectiveChannel = session.zeroIndexedChannel;
             this.sessionRegistry.recordNoteOff(clientId, note);
-            sourceRoute = clientId;
+            if (this.midiRouter.hasRouteTarget(clientId)) {
+                sourceRoute = clientId;
+            }
         }
 
         // 1. Rama A: Envío Físico MIDI (Aislamiento de Retorno)
@@ -318,13 +328,13 @@ class StreamProcessor {
             if (session) {
                 const oscPath = (session.oscPrefix || '') + '/mnote';
                 const oscBuffer = encodeOSCMessage(oscPath.startsWith('/') ? oscPath : '/' + oscPath, 'ff', [noteFloat, 0.0]);
-                this.udpClient.send(oscBuffer, 0, oscBuffer.length, session.oscPort, session.oscHost);
+                this._sendUdp(oscBuffer, session.oscPort, session.oscHost);
                 oscDelivered = true;
             } else {
                 const oscBuffer = encodeOSCMessage('/mnote', 'ff', [noteFloat, 0.0]);
                 for (let i = 0; i < this.oscTargets.length; i++) {
                     const target = this.oscTargets[i];
-                    this.udpClient.send(oscBuffer, 0, oscBuffer.length, target.port, target.host);
+                    this._sendUdp(oscBuffer, target.port, target.host);
                 }
                 oscDelivered = true;
             }
@@ -391,7 +401,7 @@ class StreamProcessor {
             try {
                 const oscPath = (session.oscPrefix || '') + '/mnote';
                 const oscBuffer = encodeOSCMessage(oscPath.startsWith('/') ? oscPath : '/' + oscPath, 'ff', [parseFloat(note), 0.0]);
-                this.udpClient.send(oscBuffer, 0, oscBuffer.length, session.oscPort, session.oscHost);
+                this._sendUdp(oscBuffer, session.oscPort, session.oscHost);
             } catch (_) {}
         }
 
@@ -400,6 +410,23 @@ class StreamProcessor {
             cleared: notesToTurnOff.length,
             notes: notesToTurnOff
         };
+    }
+
+    _sendUdp(buffer, port, host) {
+        if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof host !== 'string' || host.length === 0) {
+            return false;
+        }
+        try {
+            this.udpClient.send(buffer, 0, buffer.length, port, host, (err) => {
+                if (err) {
+                    console.warn(`[OSC/UDP] Fallo enviando a ${host}:${port}: ${err.message}`);
+                }
+            });
+            return true;
+        } catch (err) {
+            console.warn(`[OSC/UDP] Error síncrono enviando a ${host}:${port}: ${err.message}`);
+            return false;
+        }
     }
 
     async enableVirtualProxy(options = {}) {
@@ -425,34 +452,46 @@ class StreamProcessor {
     dispatchRawOsc(buffer, targetHost = null, targetPort = null, sourceRoute = 'app_a') {
         const startTime = process.hrtime.bigint();
         
-        // Validar buffer binario
-        if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-            return { status: 'invalid_buffer', reason: 'Buffer binario inválido o vacío' };
+        // Validar buffer binario y límites
+        if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > 4096) {
+            return { status: 'invalid_buffer', reason: 'Buffer binario inválido, vacío o excede 4096 bytes' };
         }
 
-        // Respetar permisos de la Matriz de Ruteo
+        // Validar framing OSC 1.0 (alineación a 4 bytes, inicio '/' o '#bundle\0' y terminador NUL)
+        const isMsg = buffer[0] === 0x2f; // '/'
+        const isBundle = buffer.length >= 16 && buffer.subarray(0, 8).equals(Buffer.from('#bundle\0'));
+        if (buffer.length % 4 !== 0 || (!isMsg && !isBundle) || !buffer.includes(0)) {
+            return { status: 'invalid_osc_packet', reason: 'Paquete OSC malformado o no alineado a 4 bytes' };
+        }
+
+        // Respetar permisos de la Matriz de Ruteo (fail-closed en orígenes no autorizados)
         if (!this.midiRouter.isRouteAllowed(sourceRoute, 'osc')) {
             return { status: 'blocked_by_routing_matrix', reason: `Aislamiento activo: ${sourceRoute} -> osc bloqueado` };
         }
 
-        const host = targetHost || this.oscTargets[0]?.host || '127.0.0.1';
-        const port = targetPort || this.oscTargets[0]?.port || 57120;
+        const host = (typeof targetHost === 'string' && targetHost.trim()) ? targetHost.trim() : (this.oscTargets[0]?.host || '127.0.0.1');
+        const port = (targetPort !== null && targetPort !== undefined) ? Number(targetPort) : (this.oscTargets[0]?.port || 57120);
 
-        try {
-            this.udpClient.send(buffer, 0, buffer.length, port, host);
-        } catch (err) {
-            return { status: 'error', reason: err.message };
+        if (!this.sessionRegistry.isAllowedOscHost(host)) {
+            return { status: 'blocked_host', reason: `Host OSC no autorizado: ${this.sessionRegistry.sanitizeText(host, 64)}` };
+        }
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+            return { status: 'invalid_port', reason: `Puerto OSC inválido: ${port}` };
+        }
+
+        if (!this._sendUdp(buffer, port, host)) {
+            return { status: 'error', reason: 'Error al despachar datagrama UDP' };
         }
 
         const endTime = process.hrtime.bigint();
         const durationUs = Number(endTime - startTime) / 1000;
 
         // Extraer dirección OSC aproximada si los primeros bytes son string
-        let address = '/raw';
+        let address = isBundle ? '#bundle' : '/raw';
         try {
             const nullIdx = buffer.indexOf(0);
             if (nullIdx > 0 && buffer[0] === 47 /* '/' */) {
-                address = buffer.subarray(0, nullIdx).toString('utf-8');
+                address = buffer.subarray(0, nullIdx).toString('utf-8').replace(/[\u0000-\u001F\u007F-\u009F]/g, '').slice(0, 128) || '/raw';
             }
         } catch (_) {}
 
@@ -479,7 +518,7 @@ class StreamProcessor {
         const oscBuffer = encodeOSCMessage('/allnotesoff', '', []);
         for (let i = 0; i < this.oscTargets.length; i++) {
             const target = this.oscTargets[i];
-            this.udpClient.send(oscBuffer, 0, oscBuffer.length, target.port, target.host);
+            this._sendUdp(oscBuffer, target.port, target.host);
         }
     }
 

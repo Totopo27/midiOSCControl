@@ -2,16 +2,22 @@
  * test_integration_e2e.js
  * Prueba de integración End-to-End: Teclados-Wilson (Cliente) -> midiControl (Sentinel) -> MIDI HW + OSC UDP
  */
+const assert = require('assert');
+const JZZ = require('jzz');
 const WebSocket = require('ws');
 const dgram = require('dgram');
 const LiveSentinelApp = require('./src/app');
+const { encodeOSCMessage } = require('./src/osc');
 
 async function runE2EIntegration() {
     console.log('================================================================');
     console.log('   PRUEBA INTEGRACIÓN END-TO-END: Teclados-Wilson -> midiControl');
     console.log('================================================================\n');
 
-    const sentinel = new LiveSentinelApp();
+    const mockOut = JZZ.Widget();
+    JZZ.addMidiOut('MockE2EOut', mockOut);
+
+    const sentinel = new LiveSentinelApp({ autoReconnect: false });
     const TEST_OSC_PORT = 57121;
     let oscPacketsCount = 0;
     let telemetryCount = 0;
@@ -29,8 +35,8 @@ async function runE2EIntegration() {
         oscPacketsCount++;
     });
 
-    // 2. Iniciar el servidor central de midiControl
-    await sentinel.start(null, TEST_OSC_PORT);
+    // 2. Iniciar el servidor central de midiControl con salida virtual MockE2EOut
+    await sentinel.start('MockE2EOut', TEST_OSC_PORT, 'none');
     console.log('[CENTINELA] Servidor midiControl en ejecución.');
 
     // 3. Simular cliente Teclados-Wilson conectándose vía WebSocket
@@ -63,8 +69,8 @@ async function runE2EIntegration() {
         velocity: 110
     }));
 
-    // Simular paquete OSC sintetizado por edo53.html
-    const fakeOscBuffer = Buffer.from('/playNote,f\x00\x00,f\x00\x00\x00\x00', 'utf-8');
+    // Simular paquete OSC válido sintetizado por edo53.html
+    const fakeOscBuffer = encodeOSCMessage('/playNote', 'f', [440.0]);
     client.send(JSON.stringify({
         type: 'osc',
         ip: '127.0.0.1',
@@ -72,7 +78,7 @@ async function runE2EIntegration() {
         message: Array.from(fakeOscBuffer)
     }));
 
-    // Tocar nota 64
+    // Tocar nota 64 (se mantendrá activa hasta el pánico)
     client.send(JSON.stringify({
         type: 'midi',
         event: 'noteon',
@@ -83,7 +89,7 @@ async function runE2EIntegration() {
 
     await new Promise(r => setTimeout(r, 60));
 
-    // Liberar notas (Note Off)
+    // Liberar solo nota 60 (Note Off) dejando nota 64 colgada intencionalmente
     client.send(JSON.stringify({
         type: 'midi',
         event: 'noteoff',
@@ -92,17 +98,10 @@ async function runE2EIntegration() {
         velocity: 0
     }));
 
-    client.send(JSON.stringify({
-        type: 'midi',
-        event: 'noteoff',
-        channel: 1,
-        note: 64,
-        velocity: 0
-    }));
+    await new Promise(r => setTimeout(r, 80));
+    assert.strictEqual(sentinel.processor.midiRouter.activeNotes.size, 1, 'La nota 64 debe permanecer activa antes del botón Panic');
 
-    await new Promise(r => setTimeout(r, 60));
-
-    // 5. Simular botón de Pánico (Panic) desde la interfaz
+    // 5. Simular botón de Pánico (Panic) desde la interfaz (exactamente como midiosc_monitor.html)
     console.log('[TEST 2] Simulando disparo de botón Panic (All Notes Off)...');
     client.send(JSON.stringify({
         type: 'midi',

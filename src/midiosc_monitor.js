@@ -3,6 +3,10 @@
  * Renderiza tabla de eventos en tiempo real con estadísticas y botón/atajo de pánico.
  */
 
+function sanitizeTerminal(val) {
+    return String(val ?? '').replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
+}
+
 class TerminalMonitor {
     constructor(maxHistory = 15) {
         this.maxHistory = maxHistory;
@@ -112,9 +116,9 @@ class TerminalMonitor {
                 console.log(' PROYECTOS / CLIENTES CONECTADOS:');
                 sessions.forEach((s, idx) => {
                     const idxStr = `[${idx + 1}]`;
-                    const labelStr = (s.label || s.clientId).padEnd(20);
+                    const labelStr = sanitizeTerminal(s.label || s.clientId).padEnd(20);
                     const chStr = `MIDI Ch: ${String(s.midiChannel).padStart(2)}`;
-                    const oscStr = `OSC: ${s.oscHost}:${s.oscPort}${s.oscPrefix || ''}`;
+                    const oscStr = `OSC: ${sanitizeTerminal(s.oscHost)}:${s.oscPort}${sanitizeTerminal(s.oscPrefix || '')}`;
                     const notesStr = `Notas activas: ${s.activeNotesCount}`;
                     console.log(`   ${idxStr} ${labelStr} | ${chStr} | ${oscStr.padEnd(28)} | ${notesStr}`);
                 });
@@ -130,13 +134,13 @@ class TerminalMonitor {
         for (const r of this.history) {
             const idStr = String(r.id).padEnd(4);
             const timeStr = r.time.padEnd(11);
-            const origStr = String(r.client || 'default').padEnd(18).slice(0, 18);
+            const origStr = sanitizeTerminal(r.client || 'default').padEnd(18).slice(0, 18);
             const typeStr = r.type.padEnd(7);
             const chStr = String(r.ch).padStart(2);
             const noteStr = String(r.note).padStart(4);
             const velStr = String(r.vel).padStart(3);
             const latStr = r.latencyUs.padStart(10);
-            const targetStr = r.target;
+            const targetStr = sanitizeTerminal(r.target);
 
             console.log(` ${idStr} | ${timeStr} | ${origStr} | ${chStr} | ${noteStr} | ${velStr} | ${latStr} | ${targetStr}`);
         }
@@ -169,8 +173,8 @@ class TerminalMonitor {
                 console.log(' DESTINOS OSC / CLIENTES ACTIVOS:');
                 sessions.forEach((s, idx) => {
                     const idxStr = `[${idx + 1}]`;
-                    const labelStr = (s.label || s.clientId).padEnd(20);
-                    const oscStr = `OSC: ${s.oscHost}:${s.oscPort}${s.oscPrefix || ''}`;
+                    const labelStr = sanitizeTerminal(s.label || s.clientId).padEnd(20);
+                    const oscStr = `OSC: ${sanitizeTerminal(s.oscHost)}:${s.oscPort}${sanitizeTerminal(s.oscPrefix || '')}`;
                     console.log(`   ${idxStr} ${labelStr} | ${oscStr}`);
                 });
                 console.log('----------------------------------------------------------------------------------------');
@@ -189,10 +193,10 @@ class TerminalMonitor {
                 const idStr = String(r.id).padEnd(4);
                 const timeStr = r.time.padEnd(11);
                 const dirStr = r.dir.padEnd(3);
-                const addrStr = r.addr.padEnd(23).slice(0, 23);
-                const typeStr = r.types.padEnd(4).slice(0, 4);
-                const argsStr = r.args.padEnd(17).slice(0, 17);
-                const targetStr = r.target;
+                const addrStr = sanitizeTerminal(r.addr).padEnd(23).slice(0, 23);
+                const typeStr = sanitizeTerminal(r.types).padEnd(4).slice(0, 4);
+                const argsStr = sanitizeTerminal(r.args).padEnd(17).slice(0, 17);
+                const targetStr = sanitizeTerminal(r.target);
 
                 console.log(` ${idStr} | ${timeStr} | ${dirStr} | ${addrStr} | ${typeStr} | ${argsStr} | ${targetStr}`);
             }

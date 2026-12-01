@@ -3,9 +3,30 @@
  * Gestiona clientes/proyectos concurrentes con asignación determinista de canal MIDI y puerto OSC.
  */
 
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/;
+const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+
 class SessionRegistry {
-    constructor() {
+    constructor(options = {}) {
         this.sessions = new Map(); // clientId -> SessionConfig
+        this.maxSessions = options.maxSessions || 32;
+        this.allowedOscHosts = new Set(['127.0.0.1', 'localhost', '::1']);
+        if (options.allowedOscHosts) {
+            for (const h of options.allowedOscHosts) {
+                const clean = String(h || '').trim().toLowerCase();
+                if (clean) this.allowedOscHosts.add(clean);
+            }
+        }
+    }
+
+    isAllowedOscHost(host) {
+        if (typeof host !== 'string') return false;
+        const normalized = host.trim().toLowerCase();
+        return normalized.length > 0 && this.allowedOscHosts.has(normalized);
+    }
+
+    sanitizeText(str, maxLen = 80) {
+        return String(str ?? '').replace(CONTROL_CHARS_GLOBAL_RE, '').slice(0, maxLen);
     }
 
     /**
@@ -19,8 +40,12 @@ class SessionRegistry {
      * @param {string} [options.label] - Nombre legible
      */
     registerClient(clientId, options = {}) {
-        if (!clientId || typeof clientId !== 'string') {
-            throw new Error('clientId debe ser un string válido no vacío.');
+        if (!clientId || typeof clientId !== 'string' || clientId.length > 64 || CONTROL_CHARS_RE.test(clientId)) {
+            throw new Error('clientId debe ser un string válido (1-64 caracteres sin control chars).');
+        }
+
+        if (!this.sessions.has(clientId) && this.sessions.size >= this.maxSessions) {
+            throw new Error('Límite máximo de sesiones concurrentes alcanzado.');
         }
 
         const rawChannel = options.midiChannel !== undefined ? parseInt(options.midiChannel, 10) : 1;
@@ -34,10 +59,24 @@ class SessionRegistry {
         }
 
         const oscHost = options.oscHost ? String(options.oscHost).trim() : '127.0.0.1';
-        let oscPrefix = options.oscPrefix ? String(options.oscPrefix).trim() : '';
-        if (oscPrefix && !oscPrefix.startsWith('/')) {
-            oscPrefix = '/' + oscPrefix;
+        if (!this.isAllowedOscHost(oscHost)) {
+            throw new Error(`Host OSC no autorizado: ${this.sanitizeText(oscHost, 64)}`);
         }
+
+        if (options.oscPrefix !== undefined && options.oscPrefix !== null && String(options.oscPrefix).includes('\0')) {
+            throw new Error('oscPrefix inválido: no puede contener bytes NUL.');
+        }
+        let oscPrefix = options.oscPrefix ? String(options.oscPrefix).trim() : '';
+        if (oscPrefix) {
+            if (!oscPrefix.startsWith('/')) {
+                oscPrefix = '/' + oscPrefix;
+            }
+            if (oscPrefix.length > 128 || !/^(\/[A-Za-z0-9_.-]+)+$/.test(oscPrefix)) {
+                throw new Error('oscPrefix inválido: use segmentos ASCII seguros separados por "/".');
+            }
+        }
+
+        const cleanLabel = this.sanitizeText(options.label || clientId, 80) || clientId;
 
         // Detección de colisiones informativas
         const conflicts = this.checkConflicts(clientId, rawChannel, rawOscPort, oscHost);
@@ -45,7 +84,7 @@ class SessionRegistry {
         const existing = this.sessions.get(clientId);
         const session = {
             clientId,
-            label: options.label || clientId,
+            label: cleanLabel,
             midiChannel: rawChannel, // 1-16
             zeroIndexedChannel: rawChannel - 1, // 0-15
             oscPort: rawOscPort,

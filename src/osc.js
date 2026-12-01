@@ -10,14 +10,17 @@ function pad4(buffer) {
 }
 
 function writeString(str) {
-    const cleanStr = String(str || '');
+    const cleanStr = String(str ?? '');
+    if (cleanStr.includes('\0')) {
+        throw new Error('Cadena OSC inválida: no puede contener bytes NUL');
+    }
     const strBuf = Buffer.from(cleanStr + '\0', 'utf-8');
     return pad4(strBuf);
 }
 
 function encodeOSCMessage(address, typeTag, args) {
-    if (typeof address !== 'string' || !address.startsWith('/')) {
-        throw new Error('Dirección OSC inválida: debe ser string iniciando con "/"');
+    if (typeof address !== 'string' || !/^\/[A-Za-z0-9_./-]*$/.test(address)) {
+        throw new Error('Dirección OSC inválida: debe ser string iniciando con "/" y solo caracteres seguros OSC');
     }
     const safeTypeTag = typeof typeTag === 'string' ? typeTag : '';
     const safeArgs = Array.isArray(args) ? args : [];
@@ -37,8 +40,9 @@ function encodeOSCMessage(address, typeTag, args) {
             argsBuffers.push(buf);
         } else if (type === 'i') {
             const buf = Buffer.alloc(4);
-            const num = parseInt(val, 10);
-            buf.writeInt32BE(isNaN(num) ? 0 : num, 0);
+            const parsed = parseInt(val, 10);
+            const clamped = isNaN(parsed) ? 0 : Math.max(-2147483648, Math.min(2147483647, parsed));
+            buf.writeInt32BE(clamped, 0);
             argsBuffers.push(buf);
         } else if (type === 's') {
             argsBuffers.push(writeString(String(val !== undefined && val !== null ? val : '')));

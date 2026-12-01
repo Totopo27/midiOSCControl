@@ -7,8 +7,13 @@ const LiveSentinelApp = require('./src/app');
 
 async function main() {
     const args = process.argv.slice(2);
+    const allowLan = args.includes('--lan');
     const localOnly = args.includes('--local-only') || args.includes('-l');
-    const bindHost = localOnly ? '127.0.0.1' : (args.find(a => a.startsWith('--host='))?.split('=')[1] || '0.0.0.0');
+    const explicitHost = args.find(a => a.startsWith('--host='))?.split('=')[1];
+    const bindHost = localOnly ? '127.0.0.1' : (explicitHost || (allowLan ? '0.0.0.0' : '127.0.0.1'));
+    const wsToken = args.find(a => a.startsWith('--ws-token='))?.split('=')[1] || process.env.WS_AUTH_TOKEN || null;
+    const allowOscArg = args.find(a => a.startsWith('--allow-osc-host='))?.split('=')[1] || process.env.ALLOWED_OSC_HOSTS || '';
+    const allowedOscHosts = allowOscArg ? allowOscArg.split(',').map(s => s.trim()).filter(Boolean) : [];
 
     let initialOut = null;
     let initialIn = 'USB2.0-MIDI';
@@ -25,14 +30,24 @@ async function main() {
 
     const app = new LiveSentinelApp({
         host: bindHost,
-        localOnly: localOnly,
+        localOnly: bindHost === '127.0.0.1',
+        allowLan,
+        wsToken,
+        allowedOscHosts,
         autoReconnect: true,
         pollIntervalMs: 2000
     });
     const info = await app.start(initialOut, 57120, initialIn);
 
+    const isLoopback = bindHost === '127.0.0.1' || bindHost === 'localhost' || bindHost === '::1';
     console.log('\n>> ESTACIÓN ACTIVA Y LISTA PARA CONCIERTO EN VIVO:');
-    console.log(`   - Modo de Red:            ${localOnly ? 'Aislado Local (127.0.0.1)' : 'Abierto a LAN / iPad (0.0.0.0)'}`);
+    console.log(`   - Modo de Red:            ${isLoopback ? 'Aislado Local (127.0.0.1)' : `Abierto a LAN / iPad (${bindHost})`}`);
+    if (!isLoopback && !wsToken) {
+        console.warn('   [ADVERTENCIA DE SEGURIDAD] Modo LAN activo sin --ws-token. Recomendado: --ws-token=<secreto>');
+    }
+    if (wsToken) {
+        console.log('   - Autenticación WS:       ACTIVA (Token requerido en conexión WebSocket)');
+    }
     console.log(`   - Dashboard de Monitoreo: http://${info.localIP}:${info.httpPort}`);
     console.log(`   - Socket de Ingesta:      ws://${info.localIP}:${info.wsPort}`);
     console.log('   - Destino OSC por defecto: 127.0.0.1:57120 (SuperCollider)');
