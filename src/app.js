@@ -17,19 +17,48 @@ function sanitizeTerminal(val) {
     return String(val ?? '').replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
 }
 
-function getLocalIP() {
+function getLocalIPs() {
+    const ips = [];
+    const seen = new Set();
     const interfaces = os.networkInterfaces();
     for (const name of Object.keys(interfaces)) {
-        for (const iface of interfaces[name]) {
-            if (iface.family === 'IPv4' && !iface.internal) {
-                return iface.address;
+        for (const iface of interfaces[name] || []) {
+            if (iface && iface.family === 'IPv4' && !iface.internal && iface.address) {
+                const addr = String(iface.address).trim();
+                const lower = addr.toLowerCase();
+                if (lower && !seen.has(lower)) {
+                    seen.add(lower);
+                    ips.push(addr);
+                }
             }
         }
     }
-    return 'localhost';
+    return ips;
 }
 
-const LOCAL_IP = getLocalIP();
+function getLocalIP() {
+    const ips = getLocalIPs();
+    return ips.length > 0 ? ips[0] : 'localhost';
+}
+
+function getHostLocalNames() {
+    const names = new Set();
+    const rawHost = String(os.hostname() || '').trim().toLowerCase();
+    if (rawHost) {
+        names.add(rawHost);
+        const base = rawHost.endsWith('.local') ? rawHost.slice(0, -6) : rawHost;
+        if (base) {
+            names.add(base);
+            names.add(`${base}.local`);
+        }
+    }
+    return names;
+}
+
+function isLoopbackHost(host) {
+    const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
 
 class LiveSentinelApp {
     constructor(options = {}) {
@@ -37,6 +66,7 @@ class LiveSentinelApp {
         const resolvedHost = options.localOnly
             ? '127.0.0.1'
             : (options.host || (allowLan ? '0.0.0.0' : '127.0.0.1'));
+        const isLoopback = isLoopbackHost(resolvedHost);
         const envOscHosts = process.env.ALLOWED_OSC_HOSTS
             ? process.env.ALLOWED_OSC_HOSTS.split(',').map(s => s.trim()).filter(Boolean)
             : [];
@@ -46,7 +76,7 @@ class LiveSentinelApp {
         this.options = {
             ...options,
             host: resolvedHost,
-            localOnly: resolvedHost === '127.0.0.1',
+            localOnly: isLoopback,
             allowLan,
             autoReconnect: options.autoReconnect !== false,
             pollIntervalMs: options.pollIntervalMs || 2500,
@@ -61,7 +91,8 @@ class LiveSentinelApp {
         };
         this.processor = new StreamProcessor({
             allowedOscHosts: this.options.allowedOscHosts,
-            maxSessions: this.options.maxSessions
+            maxSessions: this.options.maxSessions,
+            allowSelfLanIps: !isLoopback
         });
         this.terminalMonitor = new TerminalMonitor();
         this.terminalMonitor.setSessionRegistry(this.processor.sessionRegistry);
@@ -75,21 +106,25 @@ class LiveSentinelApp {
         this.watchdogTimer = null;
         this._watchdogRunning = false;
         this._isClosed = false;
+        this._warnTimestamps = new Map();
         this.targetMidiIn = null;
         this.targetMidiIns = new Set();
         this.targetMidiOut = null;
     }
 
-    _buildAllowedOrigins(httpPort, displayHost) {
-        const origins = new Set([
-            `http://127.0.0.1:${httpPort}`,
-            `http://localhost:${httpPort}`,
-            `http://${displayHost}:${httpPort}`,
-            `http://${LOCAL_IP}:${httpPort}`,
-            'http://tauri.localhost',
-            'https://tauri.localhost',
-            'tauri://localhost'
-        ]);
+    _warnThrottled(key, message, intervalMs = 3000) {
+        const now = Date.now();
+        const prev = this._warnTimestamps.get(key) || 0;
+        if (now - prev < intervalMs) return;
+        if (this._warnTimestamps.size > 64) {
+            this._warnTimestamps.clear();
+        }
+        this._warnTimestamps.set(key, now);
+        console.warn(message);
+    }
+
+    _buildExplicitAllowedOrigins() {
+        const origins = new Set();
         const extraOrigins = [
             ...(Array.isArray(this.options.allowedOrigins) ? this.options.allowedOrigins : []),
             ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : [])
@@ -99,6 +134,67 @@ class LiveSentinelApp {
             if (trimmed) origins.add(trimmed);
         }
         return origins;
+    }
+
+    _parseStrictOrigin(origin) {
+        if (typeof origin !== 'string' || !origin) return null;
+        try {
+            const parsed = new URL(origin);
+            if (parsed.origin !== origin || parsed.username || parsed.password) {
+                return null;
+            }
+            const protocol = parsed.protocol;
+            const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+            const port = parsed.port ? Number(parsed.port) : (protocol === 'https:' ? 443 : (protocol === 'http:' ? 80 : 0));
+            return { protocol, host, port };
+        } catch (_) {
+            return null;
+        }
+    }
+
+    _isHostOriginHost(host, displayHost, includeLan) {
+        if (!host) return false;
+        if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+            return true;
+        }
+        if (!includeLan) return false;
+        if (this.options.host !== '0.0.0.0') {
+            const normalizedDisplay = String(displayHost || '').trim().toLowerCase();
+            if (normalizedDisplay && host === normalizedDisplay) {
+                return true;
+            }
+        }
+        if (getLocalIPs().some(ip => ip.toLowerCase() === host)) {
+            return true;
+        }
+        return getHostLocalNames().has(host);
+    }
+
+    _isDashboardOrigin(origin, httpPort, displayHost) {
+        if (origin === 'http://tauri.localhost' || origin === 'https://tauri.localhost' || origin === 'tauri://localhost') {
+            return true;
+        }
+        const parsed = this._parseStrictOrigin(origin);
+        if (!parsed) return false;
+        return parsed.protocol === 'http:' &&
+            parsed.port === httpPort &&
+            this._isHostOriginHost(parsed.host, displayHost, !this.options.localOnly);
+    }
+
+    _isAllowedWsOrigin(origin, httpPort, displayHost, explicitOrigins) {
+        if (explicitOrigins && explicitOrigins.has(origin)) {
+            return true;
+        }
+        if (this._isDashboardOrigin(origin, httpPort, displayHost)) {
+            return true;
+        }
+        const parsed = this._parseStrictOrigin(origin);
+        if (!parsed) return false;
+        return parsed.protocol === 'http:' &&
+            Number.isInteger(parsed.port) &&
+            parsed.port >= 1 &&
+            parsed.port <= 65535 &&
+            this._isHostOriginHost(parsed.host, displayHost, !this.options.localOnly);
     }
 
     _safeSend(ws, payload) {
@@ -259,8 +355,8 @@ class LiveSentinelApp {
         const HTTP_PORT = this.options.httpPort;
         const WS_PORT = this.options.wsPort;
         const bindHost = this.options.host;
-        const displayHost = (bindHost === '0.0.0.0') ? LOCAL_IP : bindHost;
-        const allowedOrigins = this._buildAllowedOrigins(HTTP_PORT, displayHost);
+        const displayHost = (bindHost === '0.0.0.0') ? getLocalIP() : bindHost;
+        const explicitOrigins = this._buildExplicitAllowedOrigins();
 
         // 1. Servidor HTTP
         this.httpServer = http.createServer((req, res) => {
@@ -286,7 +382,7 @@ class LiveSentinelApp {
                         });
                         const headers = { 'Content-Type': 'application/json' };
                         const origin = req.headers.origin;
-                        if (origin && allowedOrigins.has(origin)) {
+                        if (origin && (this._isDashboardOrigin(origin, HTTP_PORT, displayHost) || explicitOrigins.has(origin))) {
                             headers['Access-Control-Allow-Origin'] = origin;
                             headers['Vary'] = 'Origin';
                         }
@@ -371,10 +467,18 @@ class LiveSentinelApp {
                 if (this.webClients.size >= this.options.maxClients) {
                     return cb(false, 503, 'Too many clients');
                 }
-                if (info.origin && !allowedOrigins.has(info.origin)) {
+                if (info.origin && !this._isAllowedWsOrigin(info.origin, HTTP_PORT, displayHost, explicitOrigins)) {
+                    this._warnThrottled(
+                        `origin:${info.origin}`,
+                        `[WS::BLOQUEADO] Origen no autorizado: "${sanitizeTerminal(info.origin)}". Para iPad/LAN usa --lan o --allow-origin=<origen>.`
+                    );
                     return cb(false, 403, 'Forbidden Origin');
                 }
                 if (!this._verifyWsToken(info.req)) {
+                    this._warnThrottled(
+                        'ws_token',
+                        '[WS::BLOQUEADO] Token WebSocket inválido o ausente.'
+                    );
                     return cb(false, 401, 'Unauthorized');
                 }
                 return cb(true);
@@ -387,7 +491,7 @@ class LiveSentinelApp {
 
         this.wss.on('connection', (ws, req) => {
             ws.on('error', () => {});
-            ws._isDashboard = Boolean(req && req.headers && req.headers.origin && allowedOrigins.has(req.headers.origin));
+            ws._isDashboard = Boolean(req && req.headers && req.headers.origin && this._isDashboardOrigin(req.headers.origin, HTTP_PORT, displayHost));
             this.webClients.add(ws);
             this.wsOwnedClients.set(ws, new Set());
 
@@ -642,7 +746,17 @@ class LiveSentinelApp {
                                 const targetIp = typeof msg.ip === 'string' ? msg.ip : null;
                                 const hasExplicitPort = msg.port !== undefined && msg.port !== null && msg.port !== '';
                                 const targetPort = hasExplicitPort ? Number(msg.port) : null;
-                                this.processor.dispatchRawOsc(oscBuf, targetIp, targetPort, msg.appId || 'app_a');
+                                const oscRes = this.processor.dispatchRawOsc(oscBuf, targetIp, targetPort, msg.appId || 'app_a');
+                                if (oscRes && oscRes.status !== 'sent') {
+                                    this._warnThrottled(
+                                        `osc:${oscRes.status}:${targetIp || 'default'}`,
+                                        `[OSC::BLOQUEADO] ${sanitizeTerminal(oscRes.status)}: ${sanitizeTerminal(oscRes.reason)}`
+                                    );
+                                    this._safeSend(ws, JSON.stringify({
+                                        type: 'error',
+                                        message: oscRes.reason || 'Paquete OSC rechazado.'
+                                    }));
+                                }
                             } catch (err) {
                                 // Ignorar silenciosamente paquetes corruptos sin tumbar el WebSocket
                             }
@@ -674,7 +788,7 @@ class LiveSentinelApp {
             });
         });
 
-        return { localIP: displayHost, httpPort: HTTP_PORT, wsPort: WS_PORT, bindHost };
+        return { localIP: displayHost, localIPs: getLocalIPs(), httpPort: HTTP_PORT, wsPort: WS_PORT, bindHost };
     }
 
     _startWatchdog() {

@@ -14,6 +14,9 @@ async function main() {
     const wsToken = args.find(a => a.startsWith('--ws-token='))?.split('=')[1] || process.env.WS_AUTH_TOKEN || null;
     const allowOscArg = args.find(a => a.startsWith('--allow-osc-host='))?.split('=')[1] || process.env.ALLOWED_OSC_HOSTS || '';
     const allowedOscHosts = allowOscArg ? allowOscArg.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const allowOriginMatch = args.find(a => a.startsWith('--allow-origin=') || a.startsWith('--allow-origins='));
+    const allowOriginArg = allowOriginMatch ? allowOriginMatch.split('=').slice(1).join('=') : (process.env.ALLOWED_ORIGINS || '');
+    const allowedOrigins = allowOriginArg ? allowOriginArg.split(',').map(s => s.trim()).filter(Boolean) : [];
 
     let initialOut = null;
     let initialIn = null;
@@ -28,20 +31,21 @@ async function main() {
     console.log('      INICIANDO ESTACIÓN UNIVERSAL MIDI & OSC LIVE SENTINEL     ');
     console.log('================================================================\n');
 
+    const isLoopback = bindHost === '127.0.0.1' || bindHost === 'localhost' || bindHost === '::1';
     const app = new LiveSentinelApp({
         host: bindHost,
-        localOnly: bindHost === '127.0.0.1',
+        localOnly: isLoopback,
         allowLan,
         wsToken,
+        allowedOrigins,
         allowedOscHosts,
         autoReconnect: true,
         pollIntervalMs: 2000
     });
     const info = await app.start(initialOut, 57120, initialIn);
 
-    const isLoopback = bindHost === '127.0.0.1' || bindHost === 'localhost' || bindHost === '::1';
     console.log('\n>> ESTACIÓN ACTIVA Y LISTA PARA CONCIERTO EN VIVO:');
-    console.log(`   - Modo de Red:            ${isLoopback ? 'Aislado Local (127.0.0.1)' : `Abierto a LAN / iPad (${bindHost})`}`);
+    console.log(`   - Modo de Red:            ${isLoopback ? 'Aislado Local (127.0.0.1) — para iPad/LAN usa: npm run start:lan' : `Abierto a LAN / iPad (${bindHost})`}`);
     if (!isLoopback && !wsToken) {
         console.warn('   [ADVERTENCIA DE SEGURIDAD] Modo LAN activo sin --ws-token. Recomendado: --ws-token=<secreto>');
     }
@@ -50,6 +54,9 @@ async function main() {
     }
     console.log(`   - Dashboard de Monitoreo: http://${info.localIP}:${info.httpPort}`);
     console.log(`   - Socket de Ingesta:      ws://${info.localIP}:${info.wsPort}`);
+    if (!isLoopback && Array.isArray(info.localIPs) && info.localIPs.length > 0) {
+        console.log(`   - IPs locales / iPad:     ${info.localIPs.map(ip => `ws://${ip}:${info.wsPort}`).join(' | ')}`);
+    }
     console.log('   - Destino OSC por defecto: 127.0.0.1:57120 (SuperCollider)');
     console.log('   - Hot-Plug Watchdog:      ACTIVO (Reconexión automática USB en segundo plano)');
     console.log('\n[Comandos interactivos de consola]:');

@@ -16,7 +16,8 @@ class StreamProcessor {
         this.virtualProxy = new VirtualMidiProxy();
         this.sessionRegistry = new SessionRegistry({
             allowedOscHosts: options.allowedOscHosts,
-            maxSessions: options.maxSessions
+            maxSessions: options.maxSessions,
+            allowSelfLanIps: !!options.allowSelfLanIps
         });
         this.udpClient = dgram.createSocket('udp4');
         this.udpClient.on('error', (err) => {

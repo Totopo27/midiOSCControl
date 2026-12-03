@@ -102,12 +102,13 @@ npm test
 #### Opción A: Modo Completo con Monitor Web (Recomendado para visualización e inspección)
 ```bash
 npm start
-# Para exponer el dashboard y WebSocket en LAN (ej. iPad/Tablet):
+# Para exponer el dashboard y WebSocket en LAN / USB hacia el iPad (Teclados-Wilson):
+npm run start:lan
+# Equivalente con token de sesión y origen o destino OSC adicional:
 node start.js --lan --ws-token=mi-secreto-de-show
-# Para autorizar destinos UDP OSC fuera de loopback (127.0.0.1 / localhost):
-node start.js --lan --ws-token=mi-secreto-de-show --allow-osc-host=192.168.1.50
+node start.js --lan --allow-origin=http://mi-host-personalizado:8000 --allow-osc-host=192.168.1.50
 ```
-Por seguridad, `npm start` enlaza por defecto únicamente en loopback (`127.0.0.1`) con validación de `Origin` (anti-CSWSH), límite de frame WS (`maxPayload: 4096`), aislamiento por sesión multi-cliente y allowlist OSC local. Usa `--lan` explícitamente si conectas un iPad o tablet externa en la red local (recomendado junto con `--ws-token=<secreto>` o `WS_AUTH_TOKEN`).
+Por seguridad, `npm start` enlaza por defecto únicamente en loopback (`127.0.0.1`) con validación estricta de `Origin` (anti-CSWSH), límite de frame WS (`maxPayload: 4096`), aislamiento por sesión multi-cliente y allowlist OSC local. Usa `npm run start:lan` (o `--lan`) cuando conectes un iPad o tablet externa en la red local o por cable USB: en modo `--lan` se aceptan automáticamente peticiones WebSocket desde los orígenes HTTP de esta computadora (sus interfaces Wi-Fi/USB IPv4 y nombre `.local` Bonjour en puertos locales como `:8000`, `:5500`, `:8080` o `:3000`, además de `--allow-origin`) y envíos UDP OSC hacia las IPs propias del host, manteniendo bloqueados orígenes web externos y destinos UDP externos no autorizados (recomendado junto con `--ws-token=<secreto>` o `WS_AUTH_TOKEN`).
 Abre la interfaz gráfica en navegador (`http://localhost:3000`) con vistas MIDI, OSC, Dual y Mapping Matrix.
 
 Al correr en terminal interactiva, la consola expone comandos de teclado con modificador de seguridad para evitar disparos accidentales durante la interpretación:

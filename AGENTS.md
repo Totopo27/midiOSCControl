@@ -22,14 +22,14 @@ Operational guide for AI coding assistants working in `d:\DocumentosDiscoD\midiO
 ## 2. Security & Live-Stage Real-Time Invariants
 
 - **Local-First Network Boundaries (`src/app.js`):**
-  - Bind HTTP/WS to `127.0.0.1` by default; expose `0.0.0.0` only when `--lan` is explicitly passed.
-  - Keep `verifyClient` exact `Origin` validation (anti-CSWSH), optional `--ws-token` / `WS_AUTH_TOKEN` (`crypto.timingSafeEqual`), `maxPayload: 4096`, `maxClients: 32`, `_safeSend`, and exact-origin CORS on `/api/devices` (never `*`).
+  - Bind HTTP/WS to `127.0.0.1` by default; expose `0.0.0.0` only when `--lan` is explicitly passed (`npm run start:lan`).
+  - Keep `verifyClient` strict host-scoped `Origin` validation (anti-CSWSH: loopback HTTP ports in local mode, plus this host's own dynamic LAN IPv4 / `.local` Bonjour HTTP origins in `--lan` mode and explicit `--allow-origin` / `ALLOWED_ORIGINS`), optional `--ws-token` / `WS_AUTH_TOKEN` (`crypto.timingSafeEqual`), `maxPayload: 4096`, `maxClients: 32`, `_safeSend`, and dashboard-only exact-origin CORS on `/api/devices` (never `*`, and never grant `_isDashboard` or `/api/devices` CORS to alternate instrument ports).
 - **Routing & Prototype Pollution (`src/router.js`, `src/processor.js`):**
   - Keep routing matrix backed by `Object.create(null)` + explicit allowlist (`ALLOWED_ROUTING_TARGETS`).
   - Keep `MidiRouter.isRouteAllowed` fail-closed with asymmetric `allowIn` vs `allowOut` semantics (disabling `hardware.out` must never block hardware MIDI IN, `ShiftEngine`, or HW -> OSC).
   - Preserve `hasRouteTarget(clientId)` check so registered `SessionRegistry` client IDs pass cleanly.
 - **UDP OSC Boundaries (`src/osc.js`, `src/processor.js`, `src/session_manager.js`):**
-  - Restrict UDP destinations to loopback by default unless explicitly permitted via `--allow-osc-host` / `ALLOWED_OSC_HOSTS`, enforce port bounds (`1024..65535`), 4-byte OSC padding alignment, and NUL-byte rejection (`osc.js` and `oscPrefix`).
+  - Restrict UDP destinations to loopback by default (`localOnly`) and allow this host's own dynamic LAN IPv4 addresses in `--lan` mode unless additional external hosts are explicitly permitted via `--allow-osc-host` / `ALLOWED_OSC_HOSTS`, enforce port bounds (`1024..65535`), 4-byte OSC padding alignment, and NUL-byte rejection (`osc.js` and `oscPrefix`).
 - **Zero Stuck Notes & Watchdog (`src/router.js`, `src/virtual_proxy.js`, `src/app.js`, `src/bridge.js`, `start.js`):**
   - Preserve global PANIC support (`{ type: 'midi', event: 'panic' }` without requiring `note`, and `{ type: 'panic' }`), active-note tracking across physical/virtual/microtonal paths, CC 123/120 flushing, 14-bit PitchBend THRU, and `ShiftEngine` CC support (`controller ?? note`).
   - Preserve `_watchdogRunning` overlap lock, stale-handle pruning on unplug, and deterministic hot-plug replug recovery.

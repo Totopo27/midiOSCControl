@@ -6,6 +6,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const assert = require('assert');
 const http = require('http');
@@ -305,12 +306,234 @@ async function testNetworkAudit() {
     assert.strictEqual(fs.existsSync(path.join(__dirname, 'src', 'server.js')), false, 'src/server.js legado debe estar eliminado');
     console.log('  -> src/server.js eliminado correctamente.');
 
-    // Cerrar recursos
+    // Cerrar recursos de la primera batería antes de TEST 9
     ws.close();
     wsDash.close();
     wsPeerB.close();
     testOscServer.close();
+
+    // --- PRUEBA 9: Política de Orígenes iPad/LAN y Destinos OSC del propio Host ---
+    console.log('\n[TEST 9] Verificando política de Orígenes iPad/LAN y OSC host-self...');
+
+    const connectWsWithOrigin = (url, origin) => new Promise((resolve, reject) => {
+        const opts = origin !== undefined ? { headers: { Origin: origin } } : undefined;
+        const client = new WebSocket(url, opts);
+        let settled = false;
+        client.on('open', () => {
+            if (!settled) { settled = true; resolve(client); }
+        });
+        client.on('unexpected-response', (_req, res) => {
+            res.resume();
+            if (!settled) { settled = true; reject(new Error(`WS HTTP ${res.statusCode}`)); }
+        });
+        client.on('error', (err) => {
+            if (!settled) { settled = true; reject(err); }
+        });
+    });
+
+    const expectWs403 = (url, origin, label) => new Promise((resolve, reject) => {
+        const client = new WebSocket(url, { headers: { Origin: origin } });
+        let done = false;
+        client.on('unexpected-response', (_req, res) => {
+            res.resume();
+            if (done) return;
+            done = true;
+            try {
+                assert.strictEqual(res.statusCode, 403, `${label} debe rechazarse con 403 (recibido ${res.statusCode})`);
+                resolve();
+            } catch (e) {
+                reject(e);
+            }
+        });
+        client.on('open', () => {
+            client.close();
+            if (!done) { done = true; reject(new Error(`${label}: WebSocket aceptó origen no permitido (${origin})`)); }
+        });
+        client.on('error', (err) => {
+            if (!done) { done = true; reject(err); }
+        });
+    });
+
+    const getDevicesCors = (port, origin) => new Promise((resolve, reject) => {
+        http.get({
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/devices',
+            headers: { Origin: origin }
+        }, (res) => {
+            res.resume();
+            resolve({
+                statusCode: res.statusCode,
+                acao: res.headers['access-control-allow-origin']
+            });
+        }).on('error', reject);
+    });
+
+    const findSelfLanIp = () => {
+        const ifaces = os.networkInterfaces();
+        for (const name of Object.keys(ifaces)) {
+            for (const iface of ifaces[name] || []) {
+                if (iface.family === 'IPv4' && !iface.internal) {
+                    return iface.address;
+                }
+            }
+        }
+        return null;
+    };
+
+    const selfIp = findSelfLanIp();
+
+    // 9.1 En modo localOnly (app): loopback en puertos alternos permitido sin privilegios de dashboard ni CORS
+    const wsLocalAlt = await connectWsWithOrigin(`ws://127.0.0.1:${info.wsPort}`, 'http://localhost:8000');
+    const wsLocal5500 = await connectWsWithOrigin(`ws://127.0.0.1:${info.wsPort}`, 'http://127.0.0.1:5500');
+    const corsLocal8000 = await getDevicesCors(info.httpPort, 'http://localhost:8000');
+    assert.strictEqual(corsLocal8000.statusCode, 200);
+    assert.strictEqual(corsLocal8000.acao, undefined, '/api/devices no debe emitir CORS para puerto de instrumento :8000');
+
+    const localAltErrors = [];
+    wsLocalAlt.on('message', (raw) => {
+        try {
+            const parsed = JSON.parse(raw);
+            if (parsed.type === 'error') localAltErrors.push(parsed.message);
+        } catch (_) {}
+    });
+
+    wsLocal5500.send(JSON.stringify({
+        type: 'register_client',
+        clientId: 'peer-local-owner',
+        midiChannel: 3,
+        oscPort: 57129
+    }));
+    await new Promise((r) => setTimeout(r, 100));
+    wsLocalAlt.send(JSON.stringify({ type: 'panic', clientId: 'peer-local-owner' }));
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(localAltErrors.length >= 1, 'Cliente WS desde :8000 no debe tener privilegios de dashboard (_isDashboard=false)');
+
+    wsLocalAlt.close();
+    wsLocal5500.close();
+
+    // 9.2 Orígenes malformados, nulos o externos rechazados en localOnly
+    await expectWs403(`ws://127.0.0.1:${info.wsPort}`, 'null', 'localOnly Origin null');
+    await expectWs403(`ws://127.0.0.1:${info.wsPort}`, 'http://127.0.0.1:8000/path', 'localOnly Origin con path');
+    await expectWs403(`ws://127.0.0.1:${info.wsPort}`, 'http://127.0.0.1.evil.com:8000', 'localOnly Origin suffix spoof');
+    await expectWs403(`ws://127.0.0.1:${info.wsPort}`, 'http://198.51.100.42:8000', 'localOnly Origin IP externa');
+    if (selfIp) {
+        await expectWs403(`ws://127.0.0.1:${info.wsPort}`, `http://${selfIp}:8000`, 'localOnly Origin IP LAN propia');
+        const blockedSelfOsc = app.processor.dispatchRawOsc(customOscBuf, selfIp, 57129, 'app_a');
+        assert.strictEqual(blockedSelfOsc.status, 'blocked_host', 'En modo localOnly la IP LAN propia no debe autorizarse como destino OSC');
+    }
+
+    // Cerrar app localOnly antes de probar modo --lan
     app.close();
+
+    // 9.3 Instancia con allowLan: true + allowedOrigins explícito
+    const appLan = new LiveSentinelApp({
+        httpPort: 3098,
+        wsPort: 8098,
+        allowLan: true,
+        autoReconnect: false,
+        allowedOrigins: ['https://custom-ipad.example']
+    });
+    const infoLan = await appLan.start(null, 57120, 'none');
+    let lanOscServer = null;
+    const lanSockets = [];
+
+    try {
+        assert.strictEqual(infoLan.bindHost, '0.0.0.0', 'allowLan debe enlazar en 0.0.0.0');
+        assert.ok(Array.isArray(infoLan.localIPs), 'start() debe exponer localIPs[]');
+
+        const hostBase = os.hostname().trim().toLowerCase().replace(/\.local$/, '');
+        const wsBonjour = await connectWsWithOrigin(`ws://127.0.0.1:${infoLan.wsPort}`, `http://${hostBase}.local:8000`);
+        lanSockets.push(wsBonjour);
+
+        const wsCustomOrigin = await connectWsWithOrigin(`ws://127.0.0.1:${infoLan.wsPort}`, 'https://custom-ipad.example');
+        lanSockets.push(wsCustomOrigin);
+
+        const customErrors = [];
+        wsCustomOrigin.on('message', (raw) => {
+            try {
+                const parsed = JSON.parse(raw);
+                if (parsed.type === 'error') customErrors.push(parsed.message);
+            } catch (_) {}
+        });
+
+        wsBonjour.send(JSON.stringify({
+            type: 'register_client',
+            clientId: 'lan-owner',
+            midiChannel: 4,
+            oscPort: 57128
+        }));
+        await new Promise((r) => setTimeout(r, 100));
+        wsCustomOrigin.send(JSON.stringify({ type: 'panic', clientId: 'lan-owner' }));
+        await new Promise((r) => setTimeout(r, 100));
+        assert.ok(customErrors.length >= 1, 'Origen explícito allowedOrigins no debe recibir privilegios de dashboard');
+
+        if (selfIp) {
+            const lanMidiReceived = [];
+            JZZ.addMidiOut('MockLanOut', JZZ.Widget({
+                _receive: (msg) => lanMidiReceived.push(Array.from(msg))
+            }));
+            await appLan.processor.midiRouter.openOutput('MockLanOut');
+
+            lanOscServer = dgram.createSocket('udp4');
+            let lanOscReceived = false;
+            await new Promise((r) => lanOscServer.bind(57128, '0.0.0.0', r));
+            lanOscServer.on('message', (msg) => {
+                if (msg.includes(Buffer.from('/custom_osc'))) {
+                    lanOscReceived = true;
+                }
+            });
+
+            const wsSelfIp = await connectWsWithOrigin(`ws://${selfIp}:${infoLan.wsPort}`, `http://${selfIp}:8000`);
+            lanSockets.push(wsSelfIp);
+
+            wsSelfIp.send(JSON.stringify({ type: 'midi', event: 'noteon', channel: 1, note: 60, velocity: 110 }));
+            wsSelfIp.send(JSON.stringify({
+                type: 'osc',
+                ip: selfIp,
+                port: 57128,
+                message: Array.from(customOscBuf)
+            }));
+            await new Promise((r) => setTimeout(r, 150));
+
+            assert.ok(lanMidiReceived.length >= 1, 'El iPad conectado por IP LAN del host debe emitir notas MIDI');
+            assert.strictEqual(lanOscReceived, true, 'El iPad conectado por IP LAN del host debe despachar OSC UDP hacia la IP del host');
+
+            const corsLan8000 = await getDevicesCors(infoLan.httpPort, `http://${selfIp}:8000`);
+            assert.strictEqual(corsLan8000.acao, undefined, '/api/devices no debe emitir CORS para :8000 en modo LAN');
+
+            const corsLanDash = await getDevicesCors(infoLan.httpPort, `http://${selfIp}:${infoLan.httpPort}`);
+            assert.strictEqual(corsLanDash.acao, `http://${selfIp}:${infoLan.httpPort}`, '/api/devices debe emitir CORS exacto para el dashboard LAN');
+        }
+
+        // Validaciones negativas en modo LAN
+        await expectWs403(`ws://127.0.0.1:${infoLan.wsPort}`, 'https://evil.example', 'LAN Origin externo');
+        await expectWs403(`ws://127.0.0.1:${infoLan.wsPort}`, 'http://198.51.100.42:8000', 'LAN Origin otra IP no host');
+        await expectWs403(`ws://127.0.0.1:${infoLan.wsPort}`, 'null', 'LAN Origin null');
+
+        assert.strictEqual(appLan.processor.dispatchRawOsc(customOscBuf, '8.8.8.8', 57128, 'app_a').status, 'blocked_host');
+        assert.strictEqual(appLan.processor.dispatchRawOsc(customOscBuf, '198.51.100.42', 57128, 'app_a').status, 'blocked_host');
+        assert.strictEqual(appLan.processor.dispatchRawOsc(customOscBuf, 'nonexistent.invalid', 57128, 'app_a').status, 'blocked_host');
+
+        // 9.4 Validaciones de loopback normalizado y displayHost no estático en 0.0.0.0
+        const appLocalhost = new LiveSentinelApp({ host: 'localhost', autoReconnect: false });
+        assert.strictEqual(appLocalhost.options.localOnly, true, 'host=localhost debe mantener localOnly=true');
+        assert.strictEqual(appLocalhost.processor.sessionRegistry.allowSelfLanIps, false, 'host=localhost no debe habilitar allowSelfLanIps');
+        const appIpv6Loopback = new LiveSentinelApp({ host: '::1', autoReconnect: false });
+        assert.strictEqual(appIpv6Loopback.options.localOnly, true, 'host=::1 debe mantener localOnly=true');
+        assert.strictEqual(appIpv6Loopback.processor.sessionRegistry.allowSelfLanIps, false, 'host=::1 no debe habilitar allowSelfLanIps');
+        assert.strictEqual(appLan._isHostOriginHost('198.51.100.42', '198.51.100.42', true), false, 'displayHost estático no debe sortear getLocalIPs() cuando host=0.0.0.0');
+
+        console.log('  -> Política de Orígenes iPad/LAN, separación de dashboard y anti-SSRF verificados.');
+    } finally {
+        for (const s of lanSockets) {
+            try { s.close(); } catch (_) {}
+        }
+        if (lanOscServer) {
+            try { lanOscServer.close(); } catch (_) {}
+        }
+        appLan.close();
+    }
 
     console.log('\n================================================================');
     console.log('>> AUDITORÍA FASE 1: 100% PASS (APROBADO)');

@@ -3,13 +3,29 @@
  * Gestiona clientes/proyectos concurrentes con asignación determinista de canal MIDI y puerto OSC.
  */
 
+const os = require('os');
+
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/;
 const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+
+function getHostLanIPs() {
+    const ips = new Set();
+    const interfaces = os.networkInterfaces();
+    for (const name of Object.keys(interfaces)) {
+        for (const iface of interfaces[name] || []) {
+            if (iface && iface.family === 'IPv4' && !iface.internal && iface.address) {
+                ips.add(String(iface.address).trim().toLowerCase());
+            }
+        }
+    }
+    return ips;
+}
 
 class SessionRegistry {
     constructor(options = {}) {
         this.sessions = new Map(); // clientId -> SessionConfig
         this.maxSessions = options.maxSessions || 32;
+        this.allowSelfLanIps = !!options.allowSelfLanIps;
         this.allowedOscHosts = new Set(['127.0.0.1', 'localhost', '::1']);
         if (options.allowedOscHosts) {
             for (const h of options.allowedOscHosts) {
@@ -22,7 +38,10 @@ class SessionRegistry {
     isAllowedOscHost(host) {
         if (typeof host !== 'string') return false;
         const normalized = host.trim().toLowerCase();
-        return normalized.length > 0 && this.allowedOscHosts.has(normalized);
+        if (!normalized) return false;
+        if (this.allowedOscHosts.has(normalized)) return true;
+        if (this.allowSelfLanIps && getHostLanIPs().has(normalized)) return true;
+        return false;
     }
 
     sanitizeText(str, maxLen = 80) {
