@@ -1,6 +1,18 @@
-# midiControl
+# midiOSCControl
 
-Puente de baja latencia para control musical en vivo. Recibe eventos desde interfaces táctiles, teclados web o controladores USB (vía WebSockets y MIDI In) y los bifurca en paralelo hacia sintetizadores físicos por MIDI DIN/USB y hacia entornos de audio digital (SuperCollider, Max/MSP, Pure Data) mediante datagramas UDP OSC.
+[![Entrada: MIDI / WebSocket](https://img.shields.io/badge/Entrada-MIDI_%2F_WebSocket-B8ACFF)](#flujo-de-datos)
+[![Salida: MIDI / OSC](https://img.shields.io/badge/Salida-MIDI_%2F_OSC-FFBF66)](#una-nota-dos-destinos)
+[![Monitor: Vista Dual](https://img.shields.io/badge/Monitor-Vista_Dual-52DECB)](#interfaz-de-monitoreo-y-mapeo-web)
+
+**Toca una nota. Sigue su recorrido por MIDI y OSC.** El puente recibe mensajes de teclados web por WebSocket o de controladores MIDI y los distribuye a sintetizadores y entornos como SuperCollider, Max/MSP o Pure Data.
+
+## Una nota, dos destinos
+
+[![Una nota 60 en el canal 1 llega a dos destinos: la rama ámbar señala el Note On del monitor MIDI y la turquesa señala el mensaje /mnote del monitor OSC.](docs/una-nota-dos-destinos.png)](docs/una-nota-dos-destinos.png)
+
+Un cliente WebSocket envió **un solo `Note On`**, nota 60, canal 1, velocidad 96. La salida MIDI virtual recibió `90 3C 60`; el receptor OSC local recibió `/mnote` con dos argumentos: `60.0` (nota) y `96.0` (velocidad). Los dos recortes proceden de la misma captura de la Vista Dual. No se usó hardware físico ni se grabó audio.
+
+Un ejemplo de configuración en vivo: tocar desde [Teclados Wilson](https://github.com/byrgould/Teclados-Wilson) en el iPad y usar [diesisRosa](https://github.com/Totopo27/diesisRosa) como sintetizador. La captura muestra solo el tramo que corresponde al puente.
 
 ---
 
