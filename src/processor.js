@@ -26,6 +26,19 @@ class StreamProcessor {
         this.oscTargets = []; // [{ host, port, pathPrefix }]
         this.listeners = [];  // Callbacks para observadores (monitor / UI)
         this._isClosed = false;
+        const rawVal = options.controlChannel;
+        let resolvedControlCh = 16;
+        if (rawVal === 0 || rawVal === '0' || rawVal === false) {
+            resolvedControlCh = 0;
+        } else if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
+            const parsed = Number(rawVal);
+            if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 16) {
+                resolvedControlCh = parsed;
+            }
+        }
+        this.controlChannel = resolvedControlCh;
+        this.channelBankMsb = new Uint8Array(16);
+        this.channelBankLsb = new Uint8Array(16);
 
         // Configurar re-emisión física del buffer al alternar de capa
         this.shiftEngine.onHardwareEmit((items) => {
@@ -119,6 +132,11 @@ class StreamProcessor {
         };
         this.notify(telemetry);
 
+        // Puente de control bidireccional (Bank/PC en cualquier canal + Canal de iluminación dedicado)
+        if (this._processControlInput(msg)) {
+            return;
+        }
+
         // Reenvío hacia Virtual Proxy (DAW) respetando ShiftEngine y matriz de ruteo
         if (this.virtualProxy && this.virtualProxy.widgetOut && this.midiRouter.isRouteAllowed('hardware', 'daw_virtual_proxy')) {
             try {
@@ -188,6 +206,70 @@ class StreamProcessor {
                 timestamp: Date.now()
             });
         }
+    }
+
+    _processControlInput(msg) {
+        const ch = msg.channel;
+        if (!Number.isInteger(ch) || ch < 1 || ch > 16) {
+            return false;
+        }
+        const chIdx = ch - 1;
+        const ts = msg.timestamp || Date.now();
+
+        if (msg.event === 'cc') {
+            const ctrl = msg.controller !== undefined ? msg.controller : msg.note;
+            const val = msg.value !== undefined ? msg.value : msg.velocity;
+            if (ctrl === 0) {
+                this.channelBankMsb[chIdx] = val & 0x7F;
+            } else if (ctrl === 32) {
+                this.channelBankLsb[chIdx] = val & 0x7F;
+            } else if (this.controlChannel > 0 && ch === this.controlChannel && (ctrl === 123 || ctrl === 120)) {
+                this.notify({
+                    protocol: 'control',
+                    type: 'all_notes_off',
+                    channel: ch,
+                    controller: ctrl,
+                    source: msg.source,
+                    timestamp: ts
+                });
+            }
+        } else if (msg.event === 'program_change') {
+            this.notify({
+                protocol: 'control',
+                type: 'program_change',
+                channel: ch,
+                bank: this.channelBankMsb[chIdx],
+                bankLsb: this.channelBankLsb[chIdx],
+                program: msg.note & 0x7F,
+                source: msg.source,
+                timestamp: ts
+            });
+        } else if (this.controlChannel > 0 && ch === this.controlChannel) {
+            if (msg.event === 'noteon' && (msg.velocity & 0x7F) > 0) {
+                this.notify({
+                    protocol: 'control',
+                    type: 'noteon',
+                    channel: ch,
+                    note: msg.note & 0x7F,
+                    velocity: msg.velocity & 0x7F,
+                    source: msg.source,
+                    timestamp: ts
+                });
+            } else if (msg.event === 'noteoff' || msg.event === 'noteon') {
+                this.notify({
+                    protocol: 'control',
+                    type: 'noteoff',
+                    channel: ch,
+                    note: msg.note & 0x7F,
+                    velocity: 0,
+                    source: msg.source,
+                    timestamp: ts
+                });
+            }
+        }
+
+        // Aislar por completo el canal de iluminación para que no dispare /mnote OSC ni MIDI THRU
+        return this.controlChannel > 0 && ch === this.controlChannel;
     }
 
     async init(targetMidiOutput = null) {

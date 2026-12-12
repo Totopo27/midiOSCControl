@@ -20,11 +20,14 @@ async function main() {
 
     let initialOut = null;
     let initialIn = null;
+    let controlChannel = undefined;
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--in' && args[i + 1]) initialIn = args[++i];
         else if (args[i].startsWith('--in=')) initialIn = args[i].split('=')[1];
         if (args[i] === '--out' && args[i + 1]) initialOut = args[++i];
         else if (args[i].startsWith('--out=')) initialOut = args[i].split('=')[1];
+        if (args[i] === '--control-channel' && args[i + 1]) controlChannel = args[++i];
+        else if (args[i].startsWith('--control-channel=')) controlChannel = args[i].split('=')[1];
     }
 
     console.log('================================================================');
@@ -39,6 +42,7 @@ async function main() {
         wsToken,
         allowedOrigins,
         allowedOscHosts,
+        controlChannel,
         autoReconnect: true,
         pollIntervalMs: 2000
     });
@@ -58,6 +62,7 @@ async function main() {
         console.log(`   - IPs locales / iPad:     ${info.localIPs.map(ip => `ws://${ip}:${info.wsPort}`).join(' | ')}`);
     }
     console.log('   - Destino OSC por defecto: 127.0.0.1:57120 (SuperCollider)');
+    console.log(`   - Canal Control iPad:     ${app.processor.controlChannel > 0 ? `Canal ${app.processor.controlChannel} (aislado de OSC/THRU)` : 'Desactivado (--control-channel=0)'}`);
     console.log('   - Hot-Plug Watchdog:      ACTIVO (Reconexión automática USB en segundo plano)');
     console.log('\n[Comandos interactivos de consola]:');
     console.log('   - [Alt + T]  Ver tabla TUI de mensajes MIDI');

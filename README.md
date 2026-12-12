@@ -22,7 +22,8 @@ Al tocar en vivo con interfaces táctiles o controladores experimentales (como t
 - **Virtual Loopback Proxy (Fase 8):** Expone puertos virtuales (`midiControl Virtual IN` / `OUT` vía loopMIDI o puente software). Ableton o Reaper se conectan al proxy sin bloquear la interfaz física USB/DIN, permitiendo tocar el hardware analógico y grabar el MIDI en la pista del DAW a la vez.
 - **Ruteo asimétrico y matriz anti-bucle (Fase 6):** Filtro direccional por aplicación. Permite que la app principal reciba y devuelva notas, mientras silencia el retorno de aplicaciones secundarias para evitar bucles.
 - **Motor Shift con StateCache (Fase 7):** Alterna capas de interpretación (Flash o Toggle) y vuelca el estado lumínico completo de 64 pads en **15 microsegundos**, muy por debajo del umbral perceptible en escenario (límite crítico: 2 ms).
-- **Modo Rendimiento (Bypass Zero-Overhead):** Silencia por completo la emisión de telemetría hacia el navegador durante pasajes de alta densidad polifónica, manteniendo el procesamiento de notas y OSC intacto.
+- **Modo Rendimiento (Bypass Zero-Overhead):** Silencia por completo la emisión de telemetría hacia el navegador durante pasajes de alta densidad polifónica, manteniendo el procesamiento de notas, el canal de control bidireccional y OSC intacto.
+- **Canal de Control Bidireccional (Híbrido B+C):** Los eventos `Bank Select` (`CC 0` / `CC 32`) + `Program Change` y las notas/pánico del canal de control dedicado (`16` por defecto, configurable vía `--control-channel=<1-16>` o `MIDI_CONTROL_CHANNEL`) se emiten como mensajes `midi_control` por WebSocket (`:8081`) hacia visualizadores/teclados web incluso en modo Bypass, manteniendo el canal de control aislado de `/mnote` UDP OSC, del proxy DAW y del MIDI THRU físico.
 - **Rastreo de notas activas y pánico:** Mapa en memoria de cada par Note-On / Note-Off. El botón Panic corta todas las voces registradas y dispara mensajes CC 123 (All Notes Off) y CC 120 (All Sound Off) en los 16 canales MIDI en menos de 1 milisegundo.
 
 ---
@@ -107,6 +108,8 @@ npm run start:lan
 # Equivalente con token de sesión y origen o destino OSC adicional:
 node start.js --lan --ws-token=mi-secreto-de-show
 node start.js --lan --allow-origin=http://mi-host-personalizado:8000 --allow-osc-host=192.168.1.50
+# Cambiar el canal aislado de control bidireccional hacia visualizadores / iPad (default: 16):
+node start.js --lan --control-channel=16
 ```
 Por seguridad, `npm start` enlaza por defecto únicamente en loopback (`127.0.0.1`) con validación estricta de `Origin` (anti-CSWSH), límite de frame WS (`maxPayload: 4096`), aislamiento por sesión multi-cliente y allowlist OSC local. Usa `npm run start:lan` (o `--lan`) cuando conectes un iPad o tablet externa en la red local o por cable USB: en modo `--lan` se aceptan automáticamente peticiones WebSocket desde los orígenes HTTP de esta computadora (sus interfaces Wi-Fi/USB IPv4 y nombre `.local` Bonjour en puertos locales como `:8000`, `:5500`, `:8080` o `:3000`, además de `--allow-origin`) y envíos UDP OSC hacia las IPs propias del host, manteniendo bloqueados orígenes web externos y destinos UDP externos no autorizados (recomendado junto con `--ws-token=<secreto>` o `WS_AUTH_TOKEN`).
 Abre la interfaz gráfica en navegador (`http://localhost:3000`) con vistas MIDI, OSC, Dual y Mapping Matrix.

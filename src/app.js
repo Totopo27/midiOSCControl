@@ -87,12 +87,16 @@ class LiveSentinelApp {
             maxSessions: options.maxSessions || 32,
             wsToken: options.wsToken || process.env.WS_AUTH_TOKEN || null,
             allowedOrigins: Array.isArray(options.allowedOrigins) ? options.allowedOrigins : [],
-            allowedOscHosts
+            allowedOscHosts,
+            controlChannel: options.controlChannel !== undefined
+                ? options.controlChannel
+                : (process.env.MIDI_CONTROL_CHANNEL !== undefined ? process.env.MIDI_CONTROL_CHANNEL : 16)
         };
         this.processor = new StreamProcessor({
             allowedOscHosts: this.options.allowedOscHosts,
             maxSessions: this.options.maxSessions,
-            allowSelfLanIps: !isLoopback
+            allowSelfLanIps: !isLoopback,
+            controlChannel: this.options.controlChannel
         });
         this.terminalMonitor = new TerminalMonitor();
         this.terminalMonitor.setSessionRegistry(this.processor.sessionRegistry);
@@ -340,6 +344,15 @@ class LiveSentinelApp {
 
         // Suscribir el monitor de consola
         this.processor.subscribe((event) => {
+            // Eventos de control bidireccional (Bank/PC e iluminación) siempre llegan al iPad incluso en Bypass
+            if (event && event.protocol === 'control') {
+                const controlPayload = JSON.stringify({ type: 'midi_control', data: event });
+                for (const ws of this.webClients) {
+                    this._safeSend(ws, controlPayload);
+                }
+                return;
+            }
+
             // Si el modo Bypass está activo, no alimentar terminal ni serializar hacia WebSockets
             if (this.isBypass) return;
 
