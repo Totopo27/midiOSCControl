@@ -80,7 +80,8 @@ class LiveBridgeEngine {
         return this.getStatus();
     }
 
-    _resolveTargetSpecs(targetOption, available) {
+    _resolveTargetSpecs(targetOption, available, options = {}) {
+        const allowMpe = Boolean(options && options.allowMpe);
         if (targetOption === 'none' || targetOption === 'off' || (Array.isArray(targetOption) && targetOption.length === 0)) {
             return 'none';
         }
@@ -119,7 +120,15 @@ class LiveBridgeEngine {
             }
 
             if (matchedName) {
-                resolved.set(matchedName, channel !== undefined ? MidiRouter.normalizeChannelConfig(channel) : { ...MidiRouter.DEFAULT_CHANNEL_CONFIG });
+                if (channel !== undefined) {
+                    try {
+                        resolved.set(matchedName, MidiRouter.normalizeChannelConfig(channel, { allowMpe }));
+                    } catch (err) {
+                        console.warn(`[LIVE-BRIDGE::HW] Canal MIDI ignorado para "${sanitizeTerminal(matchedName)}": ${sanitizeTerminal(err.message)}`);
+                    }
+                } else {
+                    resolved.set(matchedName, { ...MidiRouter.DEFAULT_CHANNEL_CONFIG });
+                }
             }
         }
 
@@ -132,7 +141,7 @@ class LiveBridgeEngine {
         const isHardwareOutAllowed = this.processor.midiRouter.isRouteAllowed('hardware', 'hardware');
 
         // 1. Resolver y abrir salidas físicas (multi-puerto con canal independiente)
-        const outSpecs = this._resolveTargetSpecs(this.options.targetMidiOut, outputs);
+        const outSpecs = this._resolveTargetSpecs(this.options.targetMidiOut, outputs, { allowMpe: true });
         if (outSpecs !== 'none' && isHardwareOutAllowed) {
             for (const spec of outSpecs) {
                 if (!this.processor.midiRouter.isOutputActive(spec.name)) {
@@ -148,7 +157,7 @@ class LiveBridgeEngine {
         }
 
         // 2. Resolver y abrir entradas físicas (multi-puerto con canal independiente)
-        const inSpecs = this._resolveTargetSpecs(this.options.targetMidiIn, inputs);
+        const inSpecs = this._resolveTargetSpecs(this.options.targetMidiIn, inputs, { allowMpe: false });
         if (inSpecs !== 'none') {
             for (const spec of inSpecs) {
                 if (!this.processor.midiRouter.isInputActive(spec.name)) {
@@ -189,7 +198,7 @@ class LiveBridgeEngine {
 
                 // Verificar salidas activas frente a destinos configurados
                 const isHardwareOutAllowed = this.processor.midiRouter.isRouteAllowed('hardware', 'hardware');
-                const desiredOuts = this._resolveTargetSpecs(this.options.targetMidiOut, outputs);
+                const desiredOuts = this._resolveTargetSpecs(this.options.targetMidiOut, outputs, { allowMpe: true });
                 if (desiredOuts === 'none' || !isHardwareOutAllowed) {
                     if (activeOuts.length > 0) {
                         this.processor.midiRouter.closeOutput();
@@ -199,7 +208,7 @@ class LiveBridgeEngine {
                 }
 
                 // Verificar entradas activas frente a orígenes configurados
-                const desiredIns = this._resolveTargetSpecs(this.options.targetMidiIn, inputs);
+                const desiredIns = this._resolveTargetSpecs(this.options.targetMidiIn, inputs, { allowMpe: false });
                 if (desiredIns === 'none') {
                     if (activeIns.length > 0) {
                         this.processor.midiRouter.closeInput();

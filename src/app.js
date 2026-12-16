@@ -10,6 +10,7 @@ const WebSocket = require('ws');
 const MidiRouter = require('./router');
 const StreamProcessor = require('./processor');
 const TerminalMonitor = require('./midiosc_monitor');
+const { detectMpeConflicts } = require('./mpe');
 
 const HTTP_PORT = 3000;
 const WS_PORT = 8081;
@@ -295,6 +296,10 @@ class LiveSentinelApp {
         if (!cfg || cfg.mode === 'all') return 'Todos ON';
         if (cfg.mode === 'off') return 'Todos OFF';
         if (cfg.mode === 'channel') return `Ch ${cfg.channel}`;
+        if ((cfg.mode === 'mpe_lower' || cfg.mode === 'mpe_upper') && cfg.mpe) {
+            const label = cfg.mode === 'mpe_lower' ? 'MPE Lower' : 'MPE Upper';
+            return `${label} (${cfg.mpe.memberCount})`;
+        }
         return 'Todos ON';
     }
 
@@ -316,7 +321,8 @@ class LiveSentinelApp {
         };
     }
 
-    _recordRequestedTargets(entries, availableList, targetSet, channelMap) {
+    _recordRequestedTargets(entries, availableList, targetSet, channelMap, options = {}) {
+        const allowMpe = Boolean(options && options.allowMpe);
         const list = Array.isArray(entries) ? entries : [entries];
         for (const entry of list) {
             if (entry === undefined || entry === null || entry === '' || entry === 'none' || entry === 'off') {
@@ -348,7 +354,7 @@ class LiveSentinelApp {
             if (resolvedName) {
                 targetSet.add(resolvedName);
                 const cfg = effectiveChannel !== undefined
-                    ? MidiRouter.normalizeChannelConfig(effectiveChannel)
+                    ? MidiRouter.normalizeChannelConfig(effectiveChannel, { allowMpe })
                     : { ...MidiRouter.DEFAULT_CHANNEL_CONFIG };
                 channelMap.set(resolvedName, cfg);
             }
@@ -409,7 +415,7 @@ class LiveSentinelApp {
             if (targetMidi.length === 0) {
                 this.targetMidiOut = 'none';
             } else {
-                this._recordRequestedTargets(targetMidi, outputs, this.targetMidiOuts, this.targetMidiOutChannels);
+                this._recordRequestedTargets(targetMidi, outputs, this.targetMidiOuts, this.targetMidiOutChannels, { allowMpe: true });
                 try {
                     await this.processor.midiRouter.setActiveOutputs(targetMidi);
                     for (const name of this.processor.midiRouter.getActiveOutputNames()) {
@@ -433,7 +439,7 @@ class LiveSentinelApp {
                 portToOpen = usbPort ? usbPort.name : null;
             }
             if (portToOpen !== undefined && portToOpen !== null && portToOpen !== '' && portToOpen !== 'none' && portToOpen !== 'off') {
-                this._recordRequestedTargets([outIsObj ? targetMidi : portToOpen], outputs, this.targetMidiOuts, this.targetMidiOutChannels);
+                this._recordRequestedTargets([outIsObj ? targetMidi : portToOpen], outputs, this.targetMidiOuts, this.targetMidiOutChannels, { allowMpe: true });
                 try {
                     const openTarget = outIsObj ? targetMidi : portToOpen;
                     const openOpts = (!outIsObj && outChannel !== undefined) ? { replace: true, channel: outChannel } : { replace: true };
@@ -742,10 +748,17 @@ class LiveSentinelApp {
                                 const owned = this.wsOwnedClients.get(ws);
                                 if (owned) owned.add(msg.clientId);
                             }
+                            const allConflicts = Array.isArray(result.conflicts) ? result.conflicts.slice() : [];
+                            for (const mpeCfg of this.processor.midiRouter.getActiveMpeOutputConfigs()) {
+                                const mpeConflicts = detectMpeConflicts(mpeCfg.mpe, { sessions: [result.session] });
+                                for (const mc of mpeConflicts) {
+                                    allConflicts.push({ ...mc, portName: mpeCfg.portName });
+                                }
+                            }
                             this._safeSend(ws, JSON.stringify({
                                 type: 'client_registered',
                                 session: result.session,
-                                conflicts: result.conflicts
+                                conflicts: allConflicts
                             }));
                             this.broadcastSessionsList();
                         } catch (err) {
@@ -908,7 +921,14 @@ class LiveSentinelApp {
                             return;
                         }
                         try {
-                            await this.setMidiChannel(msg.kind, msg.device, msg.channel);
+                            const res = await this.setMidiChannel(msg.kind, msg.device, msg.channel);
+                            if (res && Array.isArray(res.conflicts) && res.conflicts.length > 0) {
+                                this._safeSend(ws, JSON.stringify({
+                                    type: 'mpe_conflicts',
+                                    device: res.device,
+                                    conflicts: res.conflicts
+                                }));
+                            }
                         } catch (e) {
                             this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
                         }
@@ -931,6 +951,20 @@ class LiveSentinelApp {
 
                         if (msg.clientId && !this._canControlSession(ws, msg.clientId)) {
                             this._safeSend(ws, JSON.stringify({ type: 'error', message: 'No autorizado para emitir en esta sesión.' }));
+                            return;
+                        }
+
+                        if (msg.event === 'mpe_expression') {
+                            const hasVoiceId = msg.voiceId !== undefined && msg.voiceId !== null && String(msg.voiceId) !== '';
+                            const hasNote = msg.note !== undefined && msg.note !== null && msg.note !== '';
+                            const parsedNote = hasNote ? parseInt(msg.note, 10) : NaN;
+                            if (!hasVoiceId && (!Number.isInteger(parsedNote) || parsedNote < 0 || parsedNote > 127)) {
+                                return;
+                            }
+                            if (hasNote && (!Number.isInteger(parsedNote) || parsedNote < 0 || parsedNote > 127)) {
+                                return;
+                            }
+                            this.processor.dispatchMpeExpression(msg);
                             return;
                         }
 
@@ -1348,7 +1382,13 @@ class LiveSentinelApp {
             return res;
         }
         const res = await this.processor.midiRouter.setOutputChannel(device, channel);
-        this.targetMidiOutChannels.set(res.device, { mode: res.mode, channel: res.channel });
+        this.targetMidiOutChannels.set(res.device, this.processor.midiRouter.getOutputChannelConfig(res.device));
+        res.conflicts = this.processor.getMpeConflicts(res.device);
+        if (res.conflicts.length > 0) {
+            for (const c of res.conflicts) {
+                console.warn(`[MPE::CONFLICTO] ${sanitizeTerminal(c.message)}`);
+            }
+        }
         this.broadcastDeviceInventory();
         return res;
     }

@@ -295,6 +295,12 @@ class StreamProcessor {
                 name: midiResult.targets.map(t => t.name).join(', ')
             };
         }
+        if (midiResult.event === 'mpe_expression') {
+            return {
+                ...midiResult,
+                status: 'no_mpe_targets'
+            };
+        }
         return {
             ...midiResult,
             status: 'muted_by_output_channel'
@@ -345,12 +351,13 @@ class StreamProcessor {
 
         const parsedNF = extraPayload.noteFloat !== undefined ? Number(extraPayload.noteFloat) : NaN;
         const noteFloat = Number.isFinite(parsedNF) ? parsedNF : parseFloat(note);
+        const voiceId = extraPayload.voiceId !== undefined ? extraPayload.voiceId : null;
 
         // Si el cliente está registrado en SessionRegistry, aplicar su canal forzado
         if (clientId && this.sessionRegistry.hasClient(clientId)) {
             const session = this.sessionRegistry.getClient(clientId);
             effectiveChannel = session.zeroIndexedChannel;
-            this.sessionRegistry.recordNoteOn(clientId, note, noteFloat);
+            this.sessionRegistry.recordNoteOn(clientId, note, noteFloat, voiceId);
             if (this.midiRouter.hasRouteTarget(clientId)) {
                 sourceRoute = clientId;
             }
@@ -360,7 +367,11 @@ class StreamProcessor {
         let midiResult = null;
         if (this.midiRouter.isRouteAllowed(sourceRoute, 'hardware')) {
             try {
-                midiResult = this.midiRouter.sendNoteOn(effectiveChannel, note, velocity);
+                midiResult = this.midiRouter.sendNoteOn(effectiveChannel, note, velocity, {
+                    noteFloat,
+                    clientId: clientId || sourceRoute,
+                    voiceId
+                });
             } catch (e) {
                 midiResult = { error: e.message };
             }
@@ -444,10 +455,14 @@ class StreamProcessor {
         let effectiveChannel = channel;
         let sourceRoute = extraPayload.source_route || extraPayload.appId || 'app_a';
 
+        const parsedNF = extraPayload.noteFloat !== undefined ? Number(extraPayload.noteFloat) : NaN;
+        const noteFloat = Number.isFinite(parsedNF) ? parsedNF : parseFloat(note);
+        const voiceId = extraPayload.voiceId !== undefined ? extraPayload.voiceId : null;
+
         if (clientId && this.sessionRegistry.hasClient(clientId)) {
             const session = this.sessionRegistry.getClient(clientId);
             effectiveChannel = session.zeroIndexedChannel;
-            this.sessionRegistry.recordNoteOff(clientId, note);
+            this.sessionRegistry.recordNoteOff(clientId, note, voiceId);
             if (this.midiRouter.hasRouteTarget(clientId)) {
                 sourceRoute = clientId;
             }
@@ -457,7 +472,11 @@ class StreamProcessor {
         let midiResult = null;
         if (this.midiRouter.isRouteAllowed(sourceRoute, 'hardware')) {
             try {
-                midiResult = this.midiRouter.sendNoteOff(effectiveChannel, note);
+                midiResult = this.midiRouter.sendNoteOff(effectiveChannel, note, {
+                    noteFloat,
+                    clientId: clientId || sourceRoute,
+                    voiceId
+                });
             } catch (e) {
                 midiResult = { error: e.message };
             }
@@ -467,8 +486,6 @@ class StreamProcessor {
 
         // 2. Rama B: Envío OSC UDP en paralelo (velocidad 0.0)
         let oscDelivered = false;
-        const parsedNF = extraPayload.noteFloat !== undefined ? Number(extraPayload.noteFloat) : NaN;
-        const noteFloat = Number.isFinite(parsedNF) ? parsedNF : parseFloat(note);
 
         if (this.midiRouter.isRouteAllowed(sourceRoute, 'osc')) {
             const session = clientId ? this.sessionRegistry.getClient(clientId) : null;
@@ -535,9 +552,78 @@ class StreamProcessor {
         return telemetry;
     }
 
+    dispatchMpeExpression(extraPayload = {}) {
+        const clientId = extraPayload.clientId || null;
+        let sourceRoute = extraPayload.source_route || extraPayload.appId || 'app_a';
+        if (clientId && this.midiRouter.hasRouteTarget(clientId)) {
+            sourceRoute = clientId;
+        }
+
+        if (!this.midiRouter.isRouteAllowed(sourceRoute, 'hardware')) {
+            return {
+                status: 'blocked_by_routing_matrix',
+                reason: `Feedback loop prevented: ${sourceRoute} -> hardware is disabled`
+            };
+        }
+
+        let midiResult = null;
+        try {
+            midiResult = this.midiRouter.sendMpeExpression({
+                clientId: clientId || sourceRoute,
+                note: extraPayload.note,
+                voiceId: extraPayload.voiceId,
+                noteFloat: extraPayload.noteFloat,
+                pressure: extraPayload.pressure,
+                slide: extraPayload.slide
+            });
+        } catch (e) {
+            midiResult = { error: e.message };
+        }
+
+        const formattedMidiStatus = this._formatMidiDispatchResult(midiResult);
+        const telemetry = {
+            protocol: 'midi',
+            type: 'dispatch',
+            dir: 'out',
+            clientId,
+            event: 'mpe_expression',
+            note: extraPayload.note,
+            voiceId: extraPayload.voiceId ?? null,
+            noteFloat: extraPayload.noteFloat,
+            pressure: extraPayload.pressure,
+            slide: extraPayload.slide,
+            timestamp: Date.now(),
+            midiStatus: formattedMidiStatus
+        };
+
+        if (formattedMidiStatus && Array.isArray(formattedMidiStatus.targets) && formattedMidiStatus.targets.length > 0) {
+            if (formattedMidiStatus.targets.length === 1 && formattedMidiStatus.targets[0].channel) {
+                telemetry.outputChannel = formattedMidiStatus.targets[0].channel;
+            }
+            this.notify(telemetry);
+        }
+
+        return telemetry;
+    }
+
+    getMpeConflicts(portNameOrSpec) {
+        return this.midiRouter.getMpeConflicts(portNameOrSpec, {
+            controlChannel: this.controlChannel,
+            sessions: this.sessionRegistry.listSessions()
+        });
+    }
+
     panicClient(clientId) {
-        if (!clientId || !this.sessionRegistry.hasClient(clientId)) {
+        if (!clientId) {
             return { cleared: 0, notes: [] };
+        }
+        const mpePanic = this.midiRouter.panicClientMpe(clientId);
+        if (!this.sessionRegistry.hasClient(clientId)) {
+            return {
+                clientId,
+                cleared: mpePanic.releasedCount,
+                notes: []
+            };
         }
         const session = this.sessionRegistry.getClient(clientId);
         const channel = session.zeroIndexedChannel;
@@ -545,7 +631,11 @@ class StreamProcessor {
 
         for (const item of itemsToTurnOff) {
             try {
-                this.midiRouter.sendNoteOff(channel, item.note);
+                this.midiRouter.sendNoteOff(channel, item.note, {
+                    clientId,
+                    noteFloat: item.noteFloat,
+                    voiceId: item.voiceId
+                });
             } catch (_) {}
 
             // Notificar OSC apagado preservando noteFloat microtonal original
@@ -566,7 +656,7 @@ class StreamProcessor {
 
         return {
             clientId,
-            cleared: itemsToTurnOff.length,
+            cleared: Math.max(itemsToTurnOff.length, mpePanic.releasedCount),
             notes: itemsToTurnOff.map(i => i.note)
         };
     }

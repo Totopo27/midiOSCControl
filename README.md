@@ -32,7 +32,7 @@ Al tocar en vivo con interfaces táctiles o controladores experimentales (como t
 
 - **Bifurcación paralela determinista:** Despacho simultáneo a la capa MIDI del sistema operativo (`jzz` sobre WinMM/CoreMIDI/ALSA) y a sockets UDP OSC (`dgram`). En pruebas de estrés con 200 eventos concurrentes, la latencia media se mantiene en **~160 microsegundos** (pico máximo bajo 1.9 ms).
 - **Virtual Loopback Proxy (Fase 8):** Expone puertos virtuales (`midiControl Virtual IN` / `OUT` vía loopMIDI o puente software). Ableton o Reaper se conectan al proxy sin bloquear la interfaz física USB/DIN, permitiendo tocar el hardware analógico y grabar el MIDI en la pista del DAW a la vez.
-- **Ruteo multi-puerto IN/OUT y canal por dispositivo:** Permite habilitar múltiples entradas y salidas MIDI simultáneas desde la terminal (`start.js` / `bridge.js`), navegador y app Tauri v2, con selector independiente por puerto (`Todos ON` por defecto para pass-through completo, `Ch 1–16` para filtrar/reescribir canal por destino, o `Todos OFF` para silenciar sin cerrar el handle) y `panicOutput` aislado por puerto.
+- **Ruteo multi-puerto IN/OUT y canal / MPE v1.1 por dispositivo:** Permite habilitar múltiples entradas y salidas MIDI simultáneas desde la terminal (`start.js` / `bridge.js`), navegador y app Tauri v2, con selector independiente por puerto (`Todos ON` por defecto, `Ch 1–16`, `Todos OFF` para silenciar sin cerrar el handle, y en salidas `MPE Lower` / `MPE Upper` para traducir `noteFloat` microtonal a Pitch Bend 14-bit antes del Note-On con handshake RPN 6/0 y anti-stuck por voz) más `panicOutput` aislado por puerto.
 - **Ruteo asimétrico y matriz anti-bucle (Fase 6):** Filtro direccional por aplicación. Permite que la app principal reciba y devuelva notas, mientras silencia el retorno de aplicaciones secundarias para evitar bucles.
 - **Motor Shift con StateCache (Fase 7):** Alterna capas de interpretación (Flash o Toggle) y vuelca el estado lumínico completo de 64 pads en **15 microsegundos**, muy por debajo del umbral perceptible en escenario (límite crítico: 2 ms).
 - **Modo Rendimiento (Bypass Zero-Overhead):** Silencia por completo la emisión de telemetría hacia el navegador durante pasajes de alta densidad polifónica, manteniendo el procesamiento de notas, el canal de control opt-in y OSC intacto.
@@ -121,8 +121,8 @@ npm run start:lan
 # Equivalente con token de sesión y origen o destino OSC adicional:
 node start.js --lan --ws-token=mi-secreto-de-show
 node start.js --lan --allow-origin=http://mi-host-personalizado:8000 --allow-osc-host=192.168.1.50
-# Múltiples entradas/salidas simultáneas con canal opcional (:all por defecto, :1-16 o :off):
-node start.js --in "Teclado:all" --in "Pad:10" --out "Synth A:1" --out "Microtonal:all"
+# Múltiples entradas/salidas simultáneas con canal opcional (:all, :1-16, :off, y en salidas :mpe_lower / :mpe_upper):
+node start.js --in "Teclado:all" --in "Pad:10" --out "Synth A:1" --out "Surge:mpe_lower"
 # Habilitar puente bidireccional opt-in midi_control en Canal 16 (por defecto desactivado = 0):
 node start.js --lan --control-channel=16
 ```
@@ -134,7 +134,7 @@ Al correr en terminal interactiva, la consola expone comandos de teclado con mod
 - **`Alt + T`** (u `Option + T` en macOS): Imprime en consola la tabla de telemetría MIDI TUI en tiempo real.
 - **`Alt + O`** (u `Option + O` en macOS): Imprime en consola la tabla de telemetría OSC TUI en tiempo real.
 - **`Alt + B`** (u `Option + B` en macOS): Alterna el **Modo Bypass / Zero-Overhead** para silenciar la telemetría web y destinar el 100% de los ciclos al audio.
-- **`Alt + D`** (u `Option + D` en macOS): Abre el menú interactivo de consola (`in`, `in+`, `in-`, `in-ch`, `out`, `out+`, `out-`, `out-ch`, `osc`, `midi`, `panic`, `osc-target`, `ls`).
+- **`Alt + D`** (u `Option + D` en macOS): Abre el menú interactivo de consola (`in`, `in+`, `in-`, `in-ch`, `out`, `out+`, `out-`, `out-ch` con soporte `mpe_lower`/`mpe_upper`, `osc`, `midi`, `panic`, `osc-target`, `ls`).
 - **`Ctrl + C`**: Cierre ordenado y apagado seguro de la estación.
 
 *(Nota: Se utiliza `Alt` en lugar de teclas individuales para que un roce accidental del teclado en el escenario nunca silencie un show. La app de escritorio Tauri v2 mediante `npm run tauri:dev` o `npm run tauri:build` se conecta a este motor local Node.js).*
@@ -142,8 +142,8 @@ Al correr en terminal interactiva, la consola expone comandos de teclado con mod
 #### Opción B: Modo Live Bridge (Enlace Transparente / Cero Interfaz)
 ```bash
 npm run bridge
-# O con múltiples entradas/salidas y canal opcional (:all por defecto, :1-16 o :off):
-node bridge.js --in "Teclado:all" --out "USB2.0-MIDI:1" --out "Synth B:all" --osc-port 57120
+# O con múltiples entradas/salidas y canal/MPE opcional (:all, :1-16, :off, y en --out :mpe_lower / :mpe_upper):
+node bridge.js --in "Teclado:all" --out "USB2.0-MIDI:1" --out "Surge:mpe_lower" --osc-port 57120
 ```
 Corre como un puente de escenario en segundo plano o consola:
 - Auto-detecta y enlaza hardware USB/DIN físico.

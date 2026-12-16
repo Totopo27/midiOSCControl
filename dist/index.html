@@ -404,6 +404,11 @@
             color: var(--accent-cyan);
         }
 
+        .midi-device-chip.active .device-channel-select.is-mpe {
+            border-left-color: var(--led-green);
+            color: var(--led-green);
+        }
+
         .midi-in-toggle {
             background: var(--bg-panel);
             border: 1px solid var(--border-hairline);
@@ -1895,17 +1900,52 @@
             if (!cfg || cfg.mode === 'all') return 'all';
             if (cfg.mode === 'off') return 'off';
             if (cfg.mode === 'channel' && cfg.channel) return String(cfg.channel);
+            if (cfg.mode === 'mpe_lower' || cfg.mode === 'mpe_upper') {
+                const count = cfg.mpe && Number.isInteger(cfg.mpe.memberCount) ? cfg.mpe.memberCount : 15;
+                return count === 15 ? cfg.mode : `${cfg.mode}:${count}`;
+            }
             return 'all';
+        }
+
+        function applyChannelSelectState(sel, kind, channelConfig, isActive) {
+            const nextVal = isActive ? formatChannelSelectValue(channelConfig) : 'all';
+            const existingCustom = sel.querySelector('option[data-custom-mpe="true"]');
+
+            if (isActive && kind === 'output' && /^mpe_(?:lower|upper):\d+$/.test(nextVal) && channelConfig && channelConfig.mpe) {
+                const labelBase = channelConfig.mode === 'mpe_lower' ? 'MPE Lower' : 'MPE Upper';
+                const customLabel = `${labelBase} (${channelConfig.mpe.memberCount})`;
+                const customOpt = existingCustom || document.createElement('option');
+                customOpt.dataset.customMpe = 'true';
+                customOpt.value = nextVal;
+                customOpt.textContent = customLabel;
+                if (!existingCustom) {
+                    const offOpt = sel.querySelector('option[value="off"]');
+                    if (offOpt) {
+                        sel.insertBefore(customOpt, offOpt);
+                    } else {
+                        sel.appendChild(customOpt);
+                    }
+                }
+            } else if (existingCustom) {
+                existingCustom.remove();
+            }
+
+            sel.disabled = !isActive;
+            sel.title = isActive
+                ? (kind === 'output'
+                    ? 'Selecciona Todos ON (Omni), canal (1-16), MPE Lower/Upper o Todos OFF (Mute)'
+                    : 'Selecciona Todos ON (Omni), canal (1-16) o Todos OFF (Mute)')
+                : 'Habilita el dispositivo para configurar su canal MIDI (por defecto Todos ON)';
+            sel.classList.toggle('is-mpe', Boolean(isActive && kind === 'output' && nextVal.startsWith('mpe_')));
+            if (document.activeElement !== sel && sel.value !== nextVal) {
+                sel.value = nextVal;
+            }
         }
 
         function createChannelSelectElement(kind, deviceName, channelConfig, isActive) {
             const sel = document.createElement('select');
             sel.className = 'device-channel-select';
-            sel.disabled = !isActive;
             sel.setAttribute('aria-label', `Canal MIDI ${kind === 'input' ? 'entrada' : 'salida'} ${deviceName}`);
-            sel.title = isActive
-                ? 'Selecciona Todos ON (Omni), canal (1-16) o Todos OFF (Mute)'
-                : 'Habilita el dispositivo para configurar su canal MIDI (por defecto Todos ON)';
 
             const allOpt = document.createElement('option');
             allOpt.value = 'all';
@@ -1919,12 +1959,24 @@
                 sel.appendChild(chOpt);
             }
 
+            if (kind === 'output') {
+                const mpeLowerOpt = document.createElement('option');
+                mpeLowerOpt.value = 'mpe_lower';
+                mpeLowerOpt.textContent = 'MPE Lower';
+                sel.appendChild(mpeLowerOpt);
+
+                const mpeUpperOpt = document.createElement('option');
+                mpeUpperOpt.value = 'mpe_upper';
+                mpeUpperOpt.textContent = 'MPE Upper';
+                sel.appendChild(mpeUpperOpt);
+            }
+
             const offOpt = document.createElement('option');
             offOpt.value = 'off';
             offOpt.textContent = 'Todos OFF';
             sel.appendChild(offOpt);
 
-            sel.value = isActive ? formatChannelSelectValue(channelConfig) : 'all';
+            applyChannelSelectState(sel, kind, channelConfig, isActive);
             sel.addEventListener('change', (e) => {
                 if (ws && ws.readyState === WebSocket.OPEN) {
                     const rawVal = e.target.value;
@@ -2071,15 +2123,8 @@
 
                         const sel = chip.querySelector('.device-channel-select');
                         if (sel) {
-                            sel.disabled = !isActive;
-                            sel.title = isActive
-                                ? 'Selecciona Todos ON (Omni), canal (1-16) o Todos OFF (Mute)'
-                                : 'Habilita el dispositivo para configurar su canal MIDI (por defecto Todos ON)';
                             const chCfg = channelMap && channelMap[devName] ? channelMap[devName] : null;
-                            const nextVal = isActive ? formatChannelSelectValue(chCfg) : 'all';
-                            if (document.activeElement !== sel && sel.value !== nextVal) {
-                                sel.value = nextVal;
-                            }
+                            applyChannelSelectState(sel, kind, chCfg, isActive);
                         }
                         knownDevicesSet.add(devName);
                     });
@@ -2320,6 +2365,13 @@
                         updateSessionsUI(payload.sessions);
                     } else if (payload.type === 'bypass_status') {
                         updateBypassUI(payload.enabled);
+                    } else if (payload.type === 'mpe_conflicts') {
+                        const list = Array.isArray(payload.conflicts) ? payload.conflicts : [];
+                        if (list.length > 0) {
+                            const msgText = list.map(c => c.message || c.type).join(' | ');
+                            console.warn('[MPE CONFLICTO]', payload.device, list);
+                            socketStatus.textContent = '[ MPE AVISO: ' + msgText + ' ]';
+                        }
                     } else if (payload.type === 'error') {
                         console.warn('[WS ERROR]', payload.message);
                         socketStatus.textContent = '[ ERROR: ' + String(payload.message || 'WS') + ' ]';
@@ -2390,8 +2442,9 @@
             activeNotes = activeNoteSet.size;
             valActive.textContent = String(activeNotes);
 
-            if (data.channel) {
-                triggerChannelLed(data.channel);
+            const ledCh = data.outputChannel || data.channel;
+            if (ledCh) {
+                triggerChannelLed(ledCh);
             }
 
             if (data.dir === 'out' && data.midiStatus && data.midiStatus.name) {

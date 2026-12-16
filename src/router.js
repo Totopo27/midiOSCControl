@@ -3,21 +3,73 @@
  * Implementa la interfaz agnóstica de hardware para emisión MIDI 1.0 estándar.
  */
 const JZZ = require('jzz');
+const {
+    normalizeMpeZoneConfig,
+    buildMpeDisableMessages,
+    detectMpeConflicts,
+    MpeZoneAllocator
+} = require('./mpe');
 
 const ALLOWED_ROUTING_TARGETS = new Set(['hardware', 'app_a', 'app_b', 'daw_virtual_proxy', 'osc']);
 const DEFAULT_CHANNEL_CONFIG = Object.freeze({ mode: 'all', channel: null });
 const CHANNEL_SUFFIX_RE = /^(?:[1-9]|1[0-6]|all|on|omni|off|mute|todos_on|todos_off|\*)$/i;
+const MPE_CONFIG_RE = /^mpe(?:[_-](?:lower|upper))?(?::.+)?$/i;
+const MPE_PORT_SUFFIX_RE = /^(.*):(mpe(?:[_-](?:lower|upper))?(?::(?:1[0-5]|[1-9]))?)$/i;
 
 function sanitizeTerminal(val) {
     return String(val ?? '').replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
 }
 
-function normalizeChannelConfig(spec) {
+function isMpeChannelConfig(cfg) {
+    return Boolean(cfg && (cfg.mode === 'mpe_lower' || cfg.mode === 'mpe_upper') && cfg.mpe);
+}
+
+function isSameOutputChannelConfig(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    if (a.mode !== b.mode || a.channel !== b.channel) return false;
+    if (isMpeChannelConfig(a) || isMpeChannelConfig(b)) {
+        if (!isMpeChannelConfig(a) || !isMpeChannelConfig(b)) return false;
+        return a.mpe.zone === b.mpe.zone &&
+            a.mpe.memberCount === b.mpe.memberCount &&
+            a.mpe.memberPitchBendRange === b.mpe.memberPitchBendRange &&
+            a.mpe.managerPitchBendRange === b.mpe.managerPitchBendRange;
+    }
+    return true;
+}
+
+function cloneChannelConfig(cfg) {
+    if (!cfg) return { ...DEFAULT_CHANNEL_CONFIG };
+    if (isMpeChannelConfig(cfg)) {
+        return {
+            mode: cfg.mode,
+            channel: null,
+            mpe: {
+                ...cfg.mpe,
+                memberChannels: cfg.mpe.memberChannels.slice(),
+                memberCh0s: cfg.mpe.memberCh0s.slice()
+            }
+        };
+    }
+    return { ...cfg };
+}
+
+function normalizeChannelConfig(spec, options = {}) {
+    const allowMpe = Boolean(options && options.allowMpe);
     if (spec === undefined || spec === null || spec === '') {
         return { mode: 'all', channel: null };
     }
     if (typeof spec === 'object' && !Array.isArray(spec)) {
         const mode = String(spec.mode || '').trim().toLowerCase();
+        const rawZone = String(spec.zone || '').trim().toLowerCase();
+        if (allowMpe && (
+            mode === 'mpe' || mode === 'mpe_lower' || mode === 'mpe-lower' || mode === 'mpe_upper' || mode === 'mpe-upper' ||
+            rawZone === 'lower' || rawZone === 'upper' ||
+            (spec.mpe && typeof spec.mpe === 'object')
+        )) {
+            const mpeCfg = normalizeMpeZoneConfig(spec.mpe && typeof spec.mpe === 'object' ? spec.mpe : spec);
+            return { mode: mpeCfg.mode, channel: null, mpe: mpeCfg };
+        }
         if (mode === 'all' || mode === 'omni' || mode === 'on' || mode === 'todos_on' || mode === '*') {
             return { mode: 'all', channel: null };
         }
@@ -36,7 +88,7 @@ function normalizeChannelConfig(spec) {
             throw new Error(`Configuración de canal MIDI inválida: ${JSON.stringify(spec)}`);
         }
         if (mode === '') {
-            return normalizeChannelConfig(spec.channel);
+            return normalizeChannelConfig(spec.channel, options);
         }
         throw new Error(`Configuración de canal MIDI inválida: ${JSON.stringify(spec)}`);
     }
@@ -48,6 +100,10 @@ function normalizeChannelConfig(spec) {
     }
     if (typeof spec === 'string') {
         const raw = spec.trim().toLowerCase();
+        if (allowMpe && MPE_CONFIG_RE.test(raw)) {
+            const mpeCfg = normalizeMpeZoneConfig(raw);
+            return { mode: mpeCfg.mode, channel: null, mpe: mpeCfg };
+        }
         if (raw === '' || raw === 'all' || raw === 'on' || raw === 'omni' || raw === 'todos_on' || raw === '*') {
             return { mode: 'all', channel: null };
         }
@@ -64,6 +120,10 @@ function normalizeChannelConfig(spec) {
     throw new Error(`Configuración de canal MIDI inválida: "${sanitizeTerminal(spec)}"`);
 }
 
+function normalizeOutputChannelConfig(spec) {
+    return normalizeChannelConfig(spec, { allowMpe: true });
+}
+
 function parsePortSpec(raw, options = {}) {
     const trimmed = String(raw ?? '').trim();
     if (!trimmed) return null;
@@ -74,6 +134,20 @@ function parsePortSpec(raw, options = {}) {
 
     if (knownNames && knownNames.has(trimmed)) {
         return { device: trimmed, channel: 'all', explicitChannel: false, raw: trimmed };
+    }
+
+    const mpeMatch = trimmed.match(MPE_PORT_SUFFIX_RE);
+    if (mpeMatch) {
+        const devPart = mpeMatch[1].trim();
+        if (devPart) {
+            normalizeOutputChannelConfig(mpeMatch[2]);
+            return {
+                device: devPart,
+                channel: mpeMatch[2].trim().toLowerCase(),
+                explicitChannel: true,
+                raw: trimmed
+            };
+        }
     }
 
     const colonIdx = trimmed.lastIndexOf(':');
@@ -139,7 +213,8 @@ class MidiRouter {
         this.activeOutputs = new Map(); // key: deviceName -> JZZ port instance
         this.activeInputs = new Map(); // key: deviceName -> JZZ port instance
         this.inputChannels = new Map(); // key: deviceName -> { mode: 'channel'|'all'|'off', channel: 1..16|null }
-        this.outputChannels = new Map(); // key: deviceName -> { mode: 'channel'|'all'|'off', channel: 1..16|null }
+        this.outputChannels = new Map(); // key: deviceName -> { mode: 'channel'|'all'|'off'|'mpe_lower'|'mpe_upper', channel: 1..16|null, mpe?: Object }
+        this.mpeAllocators = new Map(); // key: deviceName -> MpeZoneAllocator
         this.activeNotesByOutput = new Map(); // key: deviceName -> Map<`${outCh0}_${note}`, timestamp>
         this.activeNotes = new Map(); // key: `${channel}_${note}` -> timestamp
         this.inputListeners = [];
@@ -210,7 +285,7 @@ class MidiRouter {
 
     getOutputChannelConfig(name) {
         const cfg = name ? this.outputChannels.get(name) : null;
-        return cfg ? { ...cfg } : { ...DEFAULT_CHANNEL_CONFIG };
+        return cloneChannelConfig(cfg);
     }
 
     getInputChannelsSnapshot() {
@@ -229,10 +304,79 @@ class MidiRouter {
         return snapshot;
     }
 
+    getActiveMpeOutputConfigs() {
+        const activeMpe = [];
+        for (const portName of this.activeOutputs.keys()) {
+            const cfg = this.outputChannels.get(portName);
+            if (isMpeChannelConfig(cfg)) {
+                activeMpe.push({ portName, ...cloneChannelConfig(cfg) });
+            }
+        }
+        return activeMpe;
+    }
+
+    getMpeConflicts(portNameOrSpec, context = {}) {
+        let targetMpeCfg = null;
+        let portName = null;
+        if (typeof portNameOrSpec === 'string') {
+            const existing = this.outputChannels.get(portNameOrSpec);
+            if (isMpeChannelConfig(existing)) {
+                portName = portNameOrSpec;
+                targetMpeCfg = existing.mpe;
+            } else if (/^mpe/i.test(portNameOrSpec.trim())) {
+                targetMpeCfg = normalizeMpeZoneConfig(portNameOrSpec);
+            }
+        } else if (portNameOrSpec && typeof portNameOrSpec === 'object') {
+            if (isMpeChannelConfig(portNameOrSpec)) {
+                targetMpeCfg = portNameOrSpec.mpe;
+            } else {
+                targetMpeCfg = normalizeMpeZoneConfig(portNameOrSpec);
+            }
+        }
+        if (!targetMpeCfg) return [];
+        const conflicts = detectMpeConflicts(targetMpeCfg, context);
+        return portName ? conflicts.map(c => ({ ...c, portName })) : conflicts;
+    }
+
+    _sendMpeMessagesToPort(port, messages) {
+        if (!port || !Array.isArray(messages)) return;
+        for (let i = 0; i < messages.length; i++) {
+            const msg = messages[i];
+            if (msg && Array.isArray(msg.bytes) && msg.bytes.length > 0) {
+                port.send(msg.bytes);
+            }
+        }
+    }
+
+    _configureOutputMpe(portName, port, prevCfg, nextCfg) {
+        const wasMpe = isMpeChannelConfig(prevCfg);
+        const isNextMpe = isMpeChannelConfig(nextCfg);
+
+        if (wasMpe && (!isNextMpe || prevCfg.mpe.zone !== nextCfg.mpe.zone)) {
+            if (port) {
+                try {
+                    this._sendMpeMessagesToPort(port, buildMpeDisableMessages(prevCfg.mpe));
+                } catch (_) {}
+            }
+            this.mpeAllocators.delete(portName);
+        }
+
+        if (isNextMpe) {
+            const alloc = new MpeZoneAllocator(nextCfg.mpe);
+            this.mpeAllocators.set(portName, alloc);
+            if (port) {
+                this._sendMpeMessagesToPort(port, alloc.getHandshakeMessages());
+            }
+        } else {
+            this.mpeAllocators.delete(portName);
+        }
+    }
+
     resolveOutputChannel(portName, requestedCh0) {
         const cfg = this.outputChannels.get(portName) || DEFAULT_CHANNEL_CONFIG;
         if (cfg.mode === 'off') return null;
         if (cfg.mode === 'all') return requestedCh0;
+        if (isMpeChannelConfig(cfg)) return cfg.mpe.managerCh0;
         return Math.max(0, Math.min(15, cfg.channel - 1));
     }
 
@@ -307,15 +451,22 @@ class MidiRouter {
             if (this._outGen !== callGen || (this._outDisabledSeq.get(resolved) || 0) > callSeq) {
                 return { device: resolved, cancelled: true, ...this.getOutputChannelConfig(resolved) };
             }
-            const cfg = normalizeChannelConfig(channelSpec);
+            const cfg = normalizeOutputChannelConfig(channelSpec);
             const prev = this.outputChannels.get(resolved);
-            const changed = !prev || prev.mode !== cfg.mode || prev.channel !== cfg.channel;
+            const changed = !isSameOutputChannelConfig(prev, cfg);
             if (changed && this.activeOutputs.has(resolved)) {
                 this.panicOutput(resolved);
                 this._reconcileLogicalActiveNotes();
             }
             this.outputChannels.set(resolved, cfg);
-            return { device: resolved, ...cfg };
+            if (this.activeOutputs.has(resolved)) {
+                if (changed) {
+                    this._configureOutputMpe(resolved, this.activeOutputs.get(resolved), prev, cfg);
+                }
+            } else if (!isMpeChannelConfig(cfg)) {
+                this.mpeAllocators.delete(resolved);
+            }
+            return { device: resolved, ...this.getOutputChannelConfig(resolved) };
         });
     }
 
@@ -414,6 +565,7 @@ class MidiRouter {
                 try { port.close(); } catch (_) {}
                 this.activeOutputs.delete(name);
                 this.activeNotesByOutput.delete(name);
+                this.mpeAllocators.delete(name);
                 pruned.push(name);
             }
         }
@@ -773,10 +925,15 @@ class MidiRouter {
         if (this.activeOutputs.has(name)) {
             this.panicOutput(name);
             const port = this.activeOutputs.get(name);
+            const alloc = this.mpeAllocators.get(name);
+            if (alloc) {
+                try { this._sendMpeMessagesToPort(port, alloc.getDisableMessages()); } catch (_) {}
+            }
             try { port.close(); } catch (_) {}
             this.activeOutputs.delete(name);
             this.activeNotesByOutput.delete(name);
         }
+        this.mpeAllocators.delete(name);
         this.outputChannels.delete(name);
         this._reconcileLogicalActiveNotes();
     }
@@ -784,10 +941,15 @@ class MidiRouter {
     _closeAllOutputsUnlocked() {
         for (const [name, port] of Array.from(this.activeOutputs.entries())) {
             this.panicOutput(name);
+            const alloc = this.mpeAllocators.get(name);
+            if (alloc) {
+                try { this._sendMpeMessagesToPort(port, alloc.getDisableMessages()); } catch (_) {}
+            }
             try { port.close(); } catch (_) {}
         }
         this.activeOutputs.clear();
         this.activeNotesByOutput.clear();
+        this.mpeAllocators.clear();
         this.outputChannels.clear();
         this.activeNotes.clear();
         return { status: 'disconnected', name: null, activeOutputs: [] };
@@ -817,6 +979,7 @@ class MidiRouter {
         }
 
         const { name: resolvedTarget, channel: resolvedCh } = this._resolvePortEntry(target, () => this.listOutputs(), 'OUT', opts.channel);
+        const nextChannelCfg = resolvedCh !== undefined ? normalizeOutputChannelConfig(resolvedCh) : undefined;
         if ((this._outDisabledSeq.get(resolvedTarget) || 0) > callSeq) {
             return {
                 status: 'cancelled',
@@ -833,15 +996,17 @@ class MidiRouter {
                     }
                 }
             }
-            if (resolvedCh !== undefined) {
-                const cfg = normalizeChannelConfig(resolvedCh);
+            if (nextChannelCfg !== undefined) {
                 const prev = this.outputChannels.get(resolvedTarget);
-                const changed = !prev || prev.mode !== cfg.mode || prev.channel !== cfg.channel;
+                const changed = !isSameOutputChannelConfig(prev, nextChannelCfg);
                 if (changed) {
                     this.panicOutput(resolvedTarget);
                     this._reconcileLogicalActiveNotes();
                 }
-                this.outputChannels.set(resolvedTarget, cfg);
+                this.outputChannels.set(resolvedTarget, nextChannelCfg);
+                if (changed) {
+                    this._configureOutputMpe(resolvedTarget, this.activeOutputs.get(resolvedTarget), prev, nextChannelCfg);
+                }
             } else if (!this.outputChannels.has(resolvedTarget)) {
                 this.outputChannels.set(resolvedTarget, { ...DEFAULT_CHANNEL_CONFIG });
             }
@@ -879,10 +1044,14 @@ class MidiRouter {
                 if (!this.activeNotesByOutput.has(portName)) {
                     this.activeNotesByOutput.set(portName, new Map());
                 }
-                if (resolvedCh !== undefined) {
-                    this.outputChannels.set(portName, normalizeChannelConfig(resolvedCh));
-                } else if (!this.outputChannels.has(portName)) {
-                    this.outputChannels.set(portName, { ...DEFAULT_CHANNEL_CONFIG });
+                const effectiveCfg = nextChannelCfg !== undefined
+                    ? nextChannelCfg
+                    : (this.outputChannels.get(portName) || { ...DEFAULT_CHANNEL_CONFIG });
+                this.outputChannels.set(portName, effectiveCfg);
+                if (isMpeChannelConfig(effectiveCfg)) {
+                    this._configureOutputMpe(portName, port, null, effectiveCfg);
+                } else {
+                    this.mpeAllocators.delete(portName);
                 }
 
                 resolve({
@@ -1017,7 +1186,7 @@ class MidiRouter {
         return sentTargets;
     }
 
-    sendNoteOn(channel, note, velocity = 127) {
+    sendNoteOn(channel, note, velocity = 127, options = {}) {
         if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
 
         const rawCh = parseInt(channel, 10);
@@ -1032,19 +1201,61 @@ class MidiRouter {
         const vel = Math.max(0, Math.min(127, rawVel));
 
         if (vel === 0) {
-            return this.sendNoteOff(ch, n);
+            return this.sendNoteOff(ch, n, options);
         }
 
         const now = Date.now();
-        const targets = this._forEachActiveOutputTarget(ch, (portName, port, outCh) => {
+        const opts = options && typeof options === 'object' ? options : {};
+        const clientId = opts.clientId ? String(opts.clientId) : 'default';
+        const voiceId = opts.voiceId !== undefined ? opts.voiceId : null;
+        const noteFloat = opts.noteFloat !== undefined ? opts.noteFloat : undefined;
+
+        const targets = [];
+        for (const [portName, port] of this.activeOutputs.entries()) {
+            const cfg = this.outputChannels.get(portName) || DEFAULT_CHANNEL_CONFIG;
+            if (cfg.mode === 'off') continue;
+
             let portNotes = this.activeNotesByOutput.get(portName);
             if (!portNotes) {
                 portNotes = new Map();
                 this.activeNotesByOutput.set(portName, portNotes);
             }
-            portNotes.set(`${outCh}_${n}`, now);
-            port.noteOn(outCh, n, vel);
-        });
+
+            if (isMpeChannelConfig(cfg)) {
+                let alloc = this.mpeAllocators.get(portName);
+                if (!alloc) {
+                    alloc = new MpeZoneAllocator(cfg.mpe);
+                    this.mpeAllocators.set(portName, alloc);
+                }
+                const res = alloc.noteOn({
+                    clientId,
+                    note: n,
+                    noteFloat,
+                    velocity: vel,
+                    voiceId
+                });
+                this._sendMpeMessagesToPort(port, res.messages);
+                for (const m of res.messages) {
+                    if (m.type === 'noteoff') {
+                        portNotes.delete(`${m.ch0}_${m.midiNote}`);
+                    }
+                }
+                portNotes.set(`${res.ch0}_${res.midiNote}`, now);
+                targets.push({
+                    name: portName,
+                    channel: res.channel,
+                    mode: cfg.mode,
+                    midiNote: res.midiNote,
+                    bend14: res.pitch.bend14
+                });
+            } else {
+                const outCh = this.resolveOutputChannel(portName, ch);
+                if (outCh === null) continue;
+                portNotes.set(`${outCh}_${n}`, now);
+                port.noteOn(outCh, n, vel);
+                targets.push({ name: portName, channel: outCh + 1 });
+            }
+        }
 
         if (targets.length > 0) {
             this.activeNotes.set(`${ch}_${n}`, now);
@@ -1060,7 +1271,7 @@ class MidiRouter {
         };
     }
 
-    sendNoteOff(channel, note) {
+    sendNoteOff(channel, note, options = {}) {
         if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
 
         const rawCh = parseInt(channel, 10);
@@ -1071,15 +1282,51 @@ class MidiRouter {
 
         const ch = Math.max(0, Math.min(15, rawCh));
         const n = Math.max(0, Math.min(127, rawNote));
+        const opts = options && typeof options === 'object' ? options : {};
+        const clientId = opts.clientId ? String(opts.clientId) : 'default';
+        const voiceId = opts.voiceId !== undefined ? opts.voiceId : null;
+        const noteFloat = opts.noteFloat !== undefined ? opts.noteFloat : undefined;
 
         this.activeNotes.delete(`${ch}_${n}`);
-        const targets = this._forEachActiveOutputTarget(ch, (portName, port, outCh) => {
+        const targets = [];
+
+        for (const [portName, port] of this.activeOutputs.entries()) {
+            const cfg = this.outputChannels.get(portName) || DEFAULT_CHANNEL_CONFIG;
+            if (cfg.mode === 'off') continue;
             const portNotes = this.activeNotesByOutput.get(portName);
-            if (portNotes) {
-                portNotes.delete(`${outCh}_${n}`);
+
+            if (isMpeChannelConfig(cfg)) {
+                const alloc = this.mpeAllocators.get(portName);
+                if (!alloc) continue;
+                const res = alloc.noteOff({
+                    clientId,
+                    note: n,
+                    noteFloat,
+                    velocity: 0,
+                    voiceId
+                });
+                if (res.found) {
+                    this._sendMpeMessagesToPort(port, res.messages);
+                    if (portNotes) {
+                        portNotes.delete(`${res.ch0}_${res.midiNote}`);
+                    }
+                    targets.push({
+                        name: portName,
+                        channel: res.channel,
+                        mode: cfg.mode,
+                        midiNote: res.midiNote
+                    });
+                }
+            } else {
+                const outCh = this.resolveOutputChannel(portName, ch);
+                if (outCh === null) continue;
+                if (portNotes) {
+                    portNotes.delete(`${outCh}_${n}`);
+                }
+                port.noteOff(outCh, n);
+                targets.push({ name: portName, channel: outCh + 1 });
             }
-            port.noteOff(outCh, n);
-        });
+        }
 
         return {
             event: 'noteoff',
@@ -1089,6 +1336,76 @@ class MidiRouter {
             targets,
             timestamp: Date.now()
         };
+    }
+
+    sendMpeExpression(options = {}) {
+        if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
+        const opts = options && typeof options === 'object' ? options : {};
+        const clientId = opts.clientId ? String(opts.clientId) : 'default';
+        const targets = [];
+
+        for (const [portName, port] of this.activeOutputs.entries()) {
+            const cfg = this.outputChannels.get(portName) || DEFAULT_CHANNEL_CONFIG;
+            if (!isMpeChannelConfig(cfg)) continue;
+            const alloc = this.mpeAllocators.get(portName);
+            if (!alloc) continue;
+
+            const res = alloc.updateExpression({
+                clientId,
+                note: opts.note,
+                voiceId: opts.voiceId,
+                noteFloat: opts.noteFloat,
+                pressure: opts.pressure,
+                slide: opts.slide
+            });
+
+            if (res.found && res.messages.length > 0) {
+                this._sendMpeMessagesToPort(port, res.messages);
+                targets.push({
+                    name: portName,
+                    channel: res.channel,
+                    mode: cfg.mode,
+                    midiNote: res.midiNote
+                });
+            }
+        }
+
+        return {
+            event: 'mpe_expression',
+            targets,
+            timestamp: Date.now()
+        };
+    }
+
+    panicClientMpe(clientId) {
+        const normClientId = (clientId === undefined || clientId === null || String(clientId) === '')
+            ? 'default'
+            : String(clientId);
+        let releasedCount = 0;
+        const targets = [];
+
+        for (const [portName, alloc] of this.mpeAllocators.entries()) {
+            const res = alloc.panicClient(normClientId);
+            if (res.releasedCount > 0) {
+                releasedCount += res.releasedCount;
+                const port = this.activeOutputs.get(portName);
+                if (port) {
+                    try { this._sendMpeMessagesToPort(port, res.messages); } catch (_) {}
+                }
+                const portNotes = this.activeNotesByOutput.get(portName);
+                if (portNotes) {
+                    for (const m of res.messages) {
+                        if (m.type === 'noteoff') {
+                            portNotes.delete(`${m.ch0}_${m.midiNote}`);
+                        }
+                    }
+                }
+                targets.push({ name: portName, releasedCount: res.releasedCount });
+            }
+        }
+
+        this._reconcileLogicalActiveNotes();
+        return { clientId: normClientId, releasedCount, targets };
     }
 
     sendCC(channel, control, value) {
@@ -1207,15 +1524,27 @@ class MidiRouter {
 
     panicOutput(portName) {
         const port = portName ? this.activeOutputs.get(portName) : null;
+        const alloc = portName ? this.mpeAllocators.get(portName) : null;
         if (!port) {
-            if (portName) this.activeNotesByOutput.delete(portName);
+            if (portName) {
+                this.activeNotesByOutput.delete(portName);
+                if (alloc) alloc.panicAll();
+            }
             return;
+        }
+        if (alloc) {
+            try {
+                const mpePanic = alloc.panicAll();
+                this._sendMpeMessagesToPort(port, mpePanic.messages);
+            } catch (_) {}
         }
         const portNotes = this.activeNotesByOutput.get(portName);
         if (portNotes) {
-            for (const key of portNotes.keys()) {
-                const [ch, n] = key.split('_').map(Number);
-                try { port.noteOff(ch, n); } catch (_) {}
+            if (!alloc) {
+                for (const key of portNotes.keys()) {
+                    const [ch, n] = key.split('_').map(Number);
+                    try { port.noteOff(ch, n); } catch (_) {}
+                }
             }
             portNotes.clear();
         }
@@ -1247,17 +1576,24 @@ class MidiRouter {
         for (const [name, port] of Array.from(this.activeOutputs.entries())) {
             if (!skipPanic) {
                 try { this.panicOutput(name); } catch (_) {}
+                const alloc = this.mpeAllocators.get(name);
+                if (alloc) {
+                    try { this._sendMpeMessagesToPort(port, alloc.getDisableMessages()); } catch (_) {}
+                }
             }
             try { port.close(); } catch (_) {}
         }
         this.activeOutputs.clear();
         this.activeNotesByOutput.clear();
+        this.mpeAllocators.clear();
         this.outputChannels.clear();
         this.activeNotes.clear();
     }
 }
 
 MidiRouter.normalizeChannelConfig = normalizeChannelConfig;
+MidiRouter.normalizeOutputChannelConfig = normalizeOutputChannelConfig;
+MidiRouter.isMpeChannelConfig = isMpeChannelConfig;
 MidiRouter.DEFAULT_CHANNEL_CONFIG = DEFAULT_CHANNEL_CONFIG;
 MidiRouter.parsePortSpec = parsePortSpec;
 MidiRouter.splitUnescapedCommas = splitUnescapedCommas;

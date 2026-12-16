@@ -111,6 +111,7 @@ class SessionRegistry {
             oscPrefix,
             activeNotes: existing ? existing.activeNotes : new Map(),
             noteFloats: existing ? existing.noteFloats : new Map(),
+            noteMeta: existing ? existing.noteMeta : new Map(),
             registeredAt: existing ? existing.registeredAt : Date.now(),
             updatedAt: Date.now()
         };
@@ -162,20 +163,39 @@ class SessionRegistry {
         return this.sessions.delete(clientId);
     }
 
-    recordNoteOn(clientId, note, noteFloat = null) {
+    _buildNoteKey(note, voiceId = null) {
+        const hasVoiceId = voiceId !== null && voiceId !== undefined && String(voiceId) !== '';
+        return {
+            hasVoiceId,
+            voiceId: hasVoiceId ? String(voiceId) : null,
+            key: hasVoiceId ? `v:${String(voiceId)}` : note
+        };
+    }
+
+    recordNoteOn(clientId, note, noteFloat = null, voiceId = null) {
         const session = this.sessions.get(clientId);
         if (session) {
-            session.activeNotes.set(note, Date.now());
+            const { voiceId: normVoiceId, key } = this._buildNoteKey(note, voiceId);
             const parsedNF = noteFloat !== null && noteFloat !== undefined ? Number(noteFloat) : NaN;
-            session.noteFloats.set(note, Number.isFinite(parsedNF) ? parsedNF : parseFloat(note));
+            const resolvedNF = Number.isFinite(parsedNF) ? parsedNF : parseFloat(note);
+            session.activeNotes.set(key, Date.now());
+            session.noteFloats.set(key, resolvedNF);
+            if (!session.noteMeta) session.noteMeta = new Map();
+            session.noteMeta.set(key, {
+                note,
+                noteFloat: resolvedNF,
+                voiceId: normVoiceId
+            });
         }
     }
 
-    recordNoteOff(clientId, note) {
+    recordNoteOff(clientId, note, voiceId = null) {
         const session = this.sessions.get(clientId);
         if (session) {
-            session.activeNotes.delete(note);
-            session.noteFloats.delete(note);
+            const { key } = this._buildNoteKey(note, voiceId);
+            session.activeNotes.delete(key);
+            session.noteFloats.delete(key);
+            if (session.noteMeta) session.noteMeta.delete(key);
         }
     }
 
@@ -183,15 +203,19 @@ class SessionRegistry {
         const session = this.sessions.get(clientId);
         if (!session) return [];
         const items = [];
-        for (const note of session.activeNotes.keys()) {
-            const nf = session.noteFloats ? session.noteFloats.get(note) : undefined;
+        for (const key of session.activeNotes.keys()) {
+            const meta = session.noteMeta ? session.noteMeta.get(key) : null;
+            const nf = meta ? meta.noteFloat : (session.noteFloats ? session.noteFloats.get(key) : undefined);
+            const rawNote = meta ? meta.note : key;
             items.push({
-                note,
-                noteFloat: Number.isFinite(nf) ? nf : parseFloat(note)
+                note: rawNote,
+                noteFloat: Number.isFinite(nf) ? nf : parseFloat(rawNote),
+                voiceId: meta ? meta.voiceId : null
             });
         }
         session.activeNotes.clear();
         if (session.noteFloats) session.noteFloats.clear();
+        if (session.noteMeta) session.noteMeta.clear();
         return items;
     }
 
@@ -201,7 +225,13 @@ class SessionRegistry {
 
     getActiveNotes(clientId) {
         const session = this.sessions.get(clientId);
-        return session ? Array.from(session.activeNotes.keys()) : [];
+        if (!session) return [];
+        const notes = [];
+        for (const key of session.activeNotes.keys()) {
+            const meta = session.noteMeta ? session.noteMeta.get(key) : null;
+            notes.push(meta ? meta.note : key);
+        }
+        return notes;
     }
 
     getSessionSummary(clientId) {

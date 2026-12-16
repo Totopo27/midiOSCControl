@@ -89,10 +89,12 @@ Opciones de puertos MIDI (múltiples simultáneos con canal independiente):
                                  all | on    Todos ON (Omni / Pass-through 1-16, por defecto)
                                  1..16       Canal específico (filtra IN / reescribe OUT)
                                  off | mute  Todos OFF (silencia mensajes de canal sin cerrar puerto)
+                                 mpe | mpe_lower[:1-15] | mpe_upper[:1-15]
+                                             Modo MPE v1.1 (solo salidas --out)
                                Usa "none" para iniciar sin puertos activos.
 
 Ejemplos:
-  node start.js --in "Teclado:1" --in "Pad:all" --out "Synth A:1" --out "Microtonal:all"
+  node start.js --in "Teclado:1" --in "Pad:all" --out "Synth A:1" --out "Surge:mpe_lower"
   node start.js --in 0:all,1:2 --out 0:1,1:off
 
 Opciones de red, seguridad y control:
@@ -109,7 +111,8 @@ Comandos interactivos en consola (Alt+D):
   in / out <idx|nombre[:canal]|off>        Reemplaza puertos activos
   in+ / out+ <idx|nombre[:canal]>          Agrega puerto adicional sin cerrar los existentes
   in- / out- <idx|nombre|all>              Deshabilita un puerto (o todos)
-  in-ch / out-ch <idx|nombre> <canal>      Cambia canal (all | 1-16 | off)
+  in-ch <idx|nombre> <all|1-16|off>        Cambia canal de entrada
+  out-ch <idx|nombre> <canal|mpe_lower|mpe_upper>  Cambia canal o modo MPE de salida
   ls | osc | midi | panic | osc-target <ip> <puerto>
 `);
 }
@@ -190,7 +193,7 @@ async function main() {
         process.stdin.setRawMode(false);
         app.printDeviceInventory();
 
-        console.log('Comandos: in/out <idx|nombre[:canal]|off> | in+/out+ <idx|nombre[:canal]> | in-/out- <idx|nombre|all> | in-ch/out-ch <idx|nombre> <all|1-16|off> | ls | panic | enter');
+        console.log('Comandos: in/out <idx|nombre[:canal]|off> | in+/out+ <idx|nombre[:canal]> | in-/out- <idx|nombre|all> | in-ch <idx|nombre> <all|1-16|off> | out-ch <idx|nombre> <all|1-16|off|mpe_lower[:N]|mpe_upper[:N]> | ls | panic | enter');
         const rl = readline.createInterface({
             input: process.stdin,
             output: process.stdout
@@ -310,7 +313,7 @@ async function main() {
                         }
                     } else if (cmd === 'out-ch') {
                         if (parts.length < 3) {
-                            console.log('Uso: out-ch <índice|nombre> <all|1-16|off>');
+                            console.log('Uso: out-ch <índice|nombre> <all|1-16|off|mpe_lower[:N]|mpe_upper[:N]>');
                         } else {
                             const chArg = parts[parts.length - 1];
                             const devArg = parts.slice(1, -1).join(' ').replace(/^["'](.*)["']$/, '$1');

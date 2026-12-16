@@ -12,6 +12,10 @@ function formatChannelTag(cfg) {
     if (!cfg || cfg.mode === 'all') return 'Todos ON';
     if (cfg.mode === 'off') return 'Todos OFF';
     if (cfg.mode === 'channel') return `Ch ${cfg.channel}`;
+    if ((cfg.mode === 'mpe_lower' || cfg.mode === 'mpe_upper') && cfg.mpe) {
+        const label = cfg.mode === 'mpe_lower' ? 'MPE Lower' : 'MPE Upper';
+        return `${label} (${cfg.mpe.memberCount})`;
+    }
     return 'Todos ON';
 }
 
@@ -91,6 +95,7 @@ Opciones:
   --in <puerto[:canal]>        Uno o más puertos MIDI IN (repetible o separado por comas; default canal: all)
   --out <puerto[:canal]>       Uno o más puertos MIDI OUT (repetible o separado por comas; default canal: all)
                                Canales: all|on (Todos ON), 1..16, off|mute (Todos OFF), o "none" sin puertos.
+                               En salidas --out también: mpe | mpe_lower[:1-15] | mpe_upper[:1-15].
   --osc-host <ip>              Host destino OSC (por defecto: 127.0.0.1)
   --osc-port <puerto>          Puerto destino OSC (por defecto: 57120)
   --control-channel=<0|1-16>   Canal dedicado opt-in de control (por defecto: 0)
