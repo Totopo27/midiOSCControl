@@ -51,7 +51,7 @@ async function runTests() {
         send: (bytes) => dawOutMessages.push(Array.from(bytes))
     };
 
-    await app.start(devOutName, oscPort, devInName);
+    await app.start(devOutName, oscPort, { device: devInName, channel: 'all' });
 
     const ws = new WebSocket('ws://127.0.0.1:8098');
     await new Promise((resolve, reject) => {

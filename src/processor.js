@@ -8,6 +8,7 @@ const ShiftEngine = require('./shift_engine');
 const VirtualMidiProxy = require('./virtual_proxy');
 const SessionRegistry = require('./session_manager');
 const { encodeOSCMessage } = require('./osc');
+const { MpeEngine } = require('./mpe');
 
 class StreamProcessor {
     constructor(options = {}) {
@@ -39,6 +40,12 @@ class StreamProcessor {
         this.controlChannel = resolvedControlCh;
         this.channelBankMsb = new Uint8Array(16);
         this.channelBankLsb = new Uint8Array(16);
+        this.mpeEngine = (options.mpe && options.mpe.enabled)
+            ? new MpeEngine({
+                lowerMembers: options.mpe.lowerMembers ?? 15,
+                upperMembers: options.mpe.upperMembers ?? 0
+            })
+            : null;
 
         // Configurar re-emisión física del buffer al alternar de capa
         this.shiftEngine.onHardwareEmit((items) => {
@@ -64,7 +71,7 @@ class StreamProcessor {
     }
 
     handleShiftHardwareEmit(items) {
-        if (!this.midiRouter.activeOutput || !this.midiRouter.isRouteAllowed('hardware', 'hardware')) {
+        if (this.midiRouter.activeOutputs.size === 0 || !this.midiRouter.isRouteAllowed('hardware', 'hardware')) {
             return;
         }
         // Enviar ráfaga directa de mensajes LED al hardware sin contaminar activeNotes
@@ -78,14 +85,19 @@ class StreamProcessor {
                 const safeCh = Math.max(0, Math.min(15, ch));
                 const safeIdx = Math.max(0, Math.min(127, idx));
                 const safeVal = Math.max(0, Math.min(127, val));
-                if (item.type === 'note') {
-                    if (safeVal > 0) {
-                        this.midiRouter.activeOutput.noteOn(safeCh, safeIdx, safeVal);
-                    } else {
-                        this.midiRouter.activeOutput.noteOff(safeCh, safeIdx);
+
+                for (const [portName, port] of this.midiRouter.activeOutputs.entries()) {
+                    const outCh = this.midiRouter._resolveOutputTargetChannel(portName, safeCh);
+                    if (outCh === null) continue;
+                    if (item.type === 'note') {
+                        if (safeVal > 0) {
+                            port.noteOn(outCh, safeIdx, safeVal);
+                        } else {
+                            port.noteOff(outCh, safeIdx);
+                        }
+                    } else if (item.type === 'cc') {
+                        port.control(outCh, safeIdx, safeVal);
                     }
-                } else if (item.type === 'cc') {
-                    this.midiRouter.activeOutput.control(safeCh, safeIdx, safeVal);
                 }
             } catch (_) {}
         }
@@ -144,8 +156,8 @@ class StreamProcessor {
             } catch (_) {}
         }
 
-        // Thru / Reenvío automático a la salida física activa (MIDI THRU / BRIDGE COMPLETO)
-        if (this.midiRouter.activeOutput && this.midiRouter.isRouteAllowed('hardware', 'hardware')) {
+        // Thru / Reenvío automático a salidas físicas activas (MIDI THRU / BRIDGE COMPLETO)
+        if (this.midiRouter.activeOutputs.size > 0 && this.midiRouter.isRouteAllowed('hardware', 'hardware')) {
             try {
                 let outResult = null;
                 const ch0 = (msg.channel || 1) - 1;
@@ -166,20 +178,26 @@ class StreamProcessor {
                     outResult = this.midiRouter.sendRaw(msg.rawBytes);
                 }
 
-                if (outResult) {
+                if (outResult && (!Array.isArray(outResult.targets) || outResult.targets.length > 0)) {
+                    const targetNames = Array.isArray(outResult.targets)
+                        ? outResult.targets.map(t => t.name).join(', ')
+                        : this.midiRouter.activeOutputName;
+                    const outChannel = (Array.isArray(outResult.targets) && outResult.targets.length === 1 && outResult.targets[0].channel)
+                        ? outResult.targets[0].channel
+                        : msg.channel;
                     this.notify({
                         protocol: 'midi',
                         type: 'dispatch',
                         dir: 'out',
                         event: msg.event,
-                        channel: msg.channel,
+                        channel: outChannel,
                         note: msg.note,
                         velocity: msg.velocity,
                         description: `THRU ${msg.description}`,
                         hex: msg.hex,
                         durationUs: 0.1,
                         timestamp: Date.now(),
-                        midiStatus: { name: this.midiRouter.activeOutputName }
+                        midiStatus: { name: targetNames, targets: outResult.targets }
                     });
                 }
             } catch (_) {}
@@ -562,7 +580,7 @@ class StreamProcessor {
     dispatchFromVirtualProxy(channel, note, velocity = 127, extraPayload = {}) {
         const evt = extraPayload.event;
         if (evt === 'cc' || evt === 'program_change' || evt === 'pitchbend') {
-            if (this.midiRouter.activeOutput && this.midiRouter.isRouteAllowed('daw_virtual_proxy', 'hardware')) {
+            if (this.midiRouter.activeOutputs.size > 0 && this.midiRouter.isRouteAllowed('daw_virtual_proxy', 'hardware')) {
                 const ch0 = Math.max(0, Math.min(15, parseInt(channel, 10) - 1));
                 try {
                     if (evt === 'cc') return this.midiRouter.sendCC(ch0, note, velocity);

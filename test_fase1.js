@@ -32,7 +32,7 @@ async function testPhase1() {
 
     await JZZ.addMidiOut('TestLoopbackReceiver', testVirtualPort);
     console.log('\n[TEST 1] Abriendo puerto virtual de verificación...');
-    await router.openOutput('TestLoopbackReceiver');
+    await router.openOutput('TestLoopbackReceiver', { channel: 'all' });
 
     // 2. Probar Note-On en canal 1 (en JZZ canal 0)
     console.log('[TEST 2] Emitiendo Note-On (Canal 1, Nota 60, Velocidad 100)...');

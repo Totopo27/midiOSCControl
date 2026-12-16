@@ -360,6 +360,50 @@
             align-items: center;
         }
 
+        .midi-device-chip {
+            display: inline-flex;
+            align-items: stretch;
+            border-radius: 6px;
+            border: 1px solid var(--border-hairline);
+            background: var(--bg-panel);
+            overflow: hidden;
+            transition: border-color 0.15s ease-in-out, box-shadow 0.15s ease-in-out;
+        }
+
+        .midi-device-chip.active {
+            border-color: var(--accent-cyan);
+            box-shadow: 0 0 10px var(--accent-cyan-glow);
+        }
+
+        .midi-device-chip .midi-in-toggle {
+            border: none;
+            border-radius: 0;
+            box-shadow: none;
+        }
+
+        .device-channel-select {
+            background: var(--bg-panel-elevated, var(--bg-panel));
+            color: var(--text-primary);
+            border: none;
+            border-left: 1px solid var(--border-hairline);
+            padding: 4px 8px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .device-channel-select:disabled {
+            color: var(--text-muted);
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+        .midi-device-chip.active .device-channel-select {
+            border-left-color: rgba(6, 182, 212, 0.45);
+            color: var(--accent-cyan);
+        }
+
         .midi-in-toggle {
             background: var(--bg-panel);
             border: 1px solid var(--border-hairline);
@@ -1106,6 +1150,7 @@
             .btn,
             .btn-toggle,
             .midi-in-toggle,
+            .device-channel-select,
             .tab-btn,
             .scope-pill,
             .select-custom {
@@ -1117,6 +1162,7 @@
             .tab-btn.active,
             .tab-btn[aria-selected="true"],
             .midi-in-toggle.active,
+            .midi-device-chip.active,
             .btn-toggle.active,
             .scope-pill.active {
                 border-color: Highlight;
@@ -1169,9 +1215,15 @@
             </select>
         </div>
 
-        <div class="select-group">
-            <label class="select-label" for="select-midi-out">DISPOSITIVO DE SALIDA (MIDI OUT):</label>
-            <select class="select-custom" id="select-midi-out">
+        <div class="midi-inputs-panel">
+            <div class="midi-inputs-header">
+                <label class="select-label" for="select-midi-out">SALIDAS MIDI (MIDI OUT) — MULTI-DISPOSITIVO:</label>
+                <span id="outputs-status-tag" class="select-label" style="color: var(--accent-cyan); font-weight: 700;">0 ACTIVAS</span>
+            </div>
+            <div class="midi-inputs-switches" id="midi-out-switches">
+                <!-- Generado dinámicamente con DOM seguro -->
+            </div>
+            <select class="select-custom" id="select-midi-out" style="display: none;">
                 <option value="none">-- Sin salida seleccionada --</option>
             </select>
         </div>
@@ -1767,7 +1819,9 @@
         const selectMidiIn = document.getElementById('select-midi-in');
         const selectMidiOut = document.getElementById('select-midi-out');
         const midiInSwitches = document.getElementById('midi-in-switches');
+        const midiOutSwitches = document.getElementById('midi-out-switches');
         const inputsStatusTag = document.getElementById('inputs-status-tag');
+        const outputsStatusTag = document.getElementById('outputs-status-tag');
         const btnRefreshDevices = document.getElementById('btn-refresh-devices');
         const toggleMidi = document.getElementById('toggle-midi');
         const toggleOsc = document.getElementById('toggle-osc');
@@ -1837,64 +1891,119 @@
             }
         });
 
-        function updateDeviceDropdowns(inventory) {
-            if (!inventory) return;
-            const currentIn = inventory.activeInput || 'none';
-            const activeInputs = Array.isArray(inventory.activeInputs)
-                ? inventory.activeInputs
-                : (currentIn !== 'none' ? [currentIn] : []);
+        function formatChannelSelectValue(cfg) {
+            if (!cfg || cfg.mode === 'channel') return String(cfg && cfg.channel ? cfg.channel : 1);
+            if (cfg.mode === 'all') return 'all';
+            if (cfg.mode === 'off') return 'off';
+            return '1';
+        }
 
-            // Actualizar select oculto para compatibilidad sin usar innerHTML
-            const defaultInOpt = document.createElement('option');
-            defaultInOpt.value = 'none';
-            defaultInOpt.textContent = '-- Sin entrada (Desconectado) --';
-            const inOptions = [defaultInOpt];
-            if (Array.isArray(inventory.inputs)) {
-                inventory.inputs.forEach(inp => {
-                    const opt = document.createElement('option');
-                    opt.value = inp.name;
-                    opt.textContent = `${inp.name} (${inp.manufacturer || 'General'})`;
-                    if (activeInputs.includes(inp.name)) opt.selected = true;
-                    inOptions.push(opt);
-                    knownDevicesSet.add(inp.name);
-                });
+        function createChannelSelectElement(kind, deviceName, channelConfig, isActive) {
+            const sel = document.createElement('select');
+            sel.className = 'device-channel-select';
+            sel.disabled = !isActive;
+            sel.setAttribute('aria-label', `Canal MIDI ${kind === 'input' ? 'entrada' : 'salida'} ${deviceName}`);
+            sel.title = isActive
+                ? 'Selecciona canal (1-16), Todos ON (Omni) o Todos OFF (Mute)'
+                : 'Habilita el dispositivo para configurar su canal MIDI (por defecto Canal 1)';
+
+            const allOpt = document.createElement('option');
+            allOpt.value = 'all';
+            allOpt.textContent = 'Todos ON';
+            sel.appendChild(allOpt);
+
+            const offOpt = document.createElement('option');
+            offOpt.value = 'off';
+            offOpt.textContent = 'Todos OFF';
+            sel.appendChild(offOpt);
+
+            for (let ch = 1; ch <= 16; ch++) {
+                const chOpt = document.createElement('option');
+                chOpt.value = String(ch);
+                chOpt.textContent = `Ch ${ch}`;
+                sel.appendChild(chOpt);
             }
-            selectMidiIn.replaceChildren(...inOptions);
 
-            // Actualizar lista de switches multi-dispositivo con DOM API atómico
-            if (midiInSwitches) {
-                const switchNodes = [];
+            sel.value = isActive ? formatChannelSelectValue(channelConfig) : '1';
+            sel.addEventListener('change', (e) => {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    const rawVal = e.target.value;
+                    const parsedChannel = /^\d+$/.test(rawVal) ? parseInt(rawVal, 10) : rawVal;
+                    ws.send(JSON.stringify({
+                        type: 'set_device_channel',
+                        kind,
+                        device: deviceName,
+                        channel: parsedChannel
+                    }));
+                }
+            });
+            return sel;
+        }
 
-                // Botón NINGUNA (Desconectar todas)
+        function renderDevicePortPanel({
+            container,
+            statusTag,
+            hiddenSelect,
+            ports,
+            activeNames,
+            channelMap,
+            kind,
+            emptyText,
+            noneTitle,
+            toggleMsgType,
+            noneMsgType,
+            defaultOptText
+        }) {
+            if (hiddenSelect) {
+                const defaultOpt = document.createElement('option');
+                defaultOpt.value = 'none';
+                defaultOpt.textContent = defaultOptText;
+                const options = [defaultOpt];
+                if (Array.isArray(ports)) {
+                    ports.forEach(p => {
+                        const opt = document.createElement('option');
+                        opt.value = p.name;
+                        opt.textContent = `${p.name} (${p.manufacturer || 'General'})`;
+                        if (activeNames.includes(p.name)) opt.selected = true;
+                        options.push(opt);
+                        knownDevicesSet.add(p.name);
+                    });
+                }
+                hiddenSelect.replaceChildren(...options);
+            }
+
+            if (container) {
+                const nodes = [];
                 const noneBtn = document.createElement('button');
                 noneBtn.type = 'button';
-                noneBtn.className = 'midi-in-toggle toggle-none' + (activeInputs.length === 0 ? ' active' : '');
-                noneBtn.setAttribute('aria-pressed', String(activeInputs.length === 0));
-                noneBtn.title = 'Desconectar todas las entradas MIDI activas';
+                noneBtn.className = 'midi-in-toggle toggle-none' + (activeNames.length === 0 ? ' active' : '');
+                noneBtn.setAttribute('aria-pressed', String(activeNames.length === 0));
+                noneBtn.title = noneTitle;
 
                 const noneLed = document.createElement('span');
                 noneLed.className = 'toggle-led';
                 noneLed.setAttribute('aria-hidden', 'true');
                 noneBtn.appendChild(noneLed);
-
                 noneBtn.appendChild(document.createTextNode('NINGUNA (OFF)'));
 
                 noneBtn.addEventListener('click', () => {
                     if (ws && ws.readyState === WebSocket.OPEN) {
-                        ws.send(JSON.stringify({ type: 'set_midi_input', device: 'none' }));
+                        ws.send(JSON.stringify({ type: noneMsgType, device: 'none' }));
                     }
                 });
-                switchNodes.push(noneBtn);
+                nodes.push(noneBtn);
 
-                // Switch individual por cada puerto de entrada disponible
-                if (Array.isArray(inventory.inputs) && inventory.inputs.length > 0) {
-                    inventory.inputs.forEach(inp => {
-                        const isActive = activeInputs.includes(inp.name);
+                if (Array.isArray(ports) && ports.length > 0) {
+                    ports.forEach(p => {
+                        const isActive = activeNames.includes(p.name);
+                        const chip = document.createElement('div');
+                        chip.className = 'midi-device-chip' + (isActive ? ' active' : '');
+
                         const btn = document.createElement('button');
                         btn.type = 'button';
                         btn.className = 'midi-in-toggle' + (isActive ? ' active' : '');
                         btn.setAttribute('aria-pressed', String(isActive));
-                        btn.title = `Alternar entrada: ${inp.name} (${inp.manufacturer || 'General'})`;
+                        btn.title = `Alternar ${kind === 'input' ? 'entrada' : 'salida'}: ${p.name} (${p.manufacturer || 'General'})`;
 
                         const led = document.createElement('span');
                         led.className = 'toggle-led';
@@ -1902,67 +2011,100 @@
                         btn.appendChild(led);
 
                         const labelSpan = document.createElement('span');
-                        labelSpan.textContent = inp.name;
+                        labelSpan.textContent = p.name;
                         btn.appendChild(labelSpan);
 
                         btn.addEventListener('click', () => {
                             if (ws && ws.readyState === WebSocket.OPEN) {
                                 ws.send(JSON.stringify({
-                                    type: 'toggle_midi_input',
-                                    device: inp.name,
+                                    type: toggleMsgType,
+                                    device: p.name,
                                     enabled: !isActive
                                 }));
                             }
                         });
 
-                        switchNodes.push(btn);
-                        knownDevicesSet.add(inp.name);
+                        const chCfg = channelMap && channelMap[p.name] ? channelMap[p.name] : null;
+                        const chSelect = createChannelSelectElement(kind, p.name, chCfg, isActive);
+
+                        chip.appendChild(btn);
+                        chip.appendChild(chSelect);
+                        nodes.push(chip);
+                        knownDevicesSet.add(p.name);
                     });
                 } else {
                     const emptyMsg = document.createElement('span');
                     emptyMsg.style.fontSize = '0.75rem';
                     emptyMsg.style.color = 'var(--text-muted)';
-                    emptyMsg.textContent = '(Sin puertos IN detectados)';
-                    switchNodes.push(emptyMsg);
+                    emptyMsg.textContent = emptyText;
+                    nodes.push(emptyMsg);
                 }
 
-                midiInSwitches.replaceChildren(...switchNodes);
+                container.replaceChildren(...nodes);
             }
 
-            if (inputsStatusTag) {
-                if (activeInputs.length === 0) {
-                    inputsStatusTag.textContent = '0 ACTIVAS (OFF)';
-                    inputsStatusTag.style.color = 'var(--text-muted)';
-                } else if (activeInputs.length === 1) {
-                    inputsStatusTag.textContent = '1 ACTIVA';
-                    inputsStatusTag.style.color = 'var(--accent-cyan)';
+            if (statusTag) {
+                const suffix = kind === 'input' ? 'ACTIVAS' : 'ACTIVAS';
+                const singular = kind === 'input' ? 'ACTIVA' : 'ACTIVA';
+                if (activeNames.length === 0) {
+                    statusTag.textContent = `0 ${suffix} (OFF)`;
+                    statusTag.style.color = 'var(--text-muted)';
+                } else if (activeNames.length === 1) {
+                    statusTag.textContent = `1 ${singular}`;
+                    statusTag.style.color = 'var(--accent-cyan)';
                 } else {
-                    inputsStatusTag.textContent = `${activeInputs.length} ACTIVAS SIMULTÁNEAS`;
-                    inputsStatusTag.style.color = 'var(--led-green)';
+                    statusTag.textContent = `${activeNames.length} ${suffix} SIMULTÁNEAS`;
+                    statusTag.style.color = 'var(--led-green)';
                 }
             }
+        }
+
+        function updateDeviceDropdowns(inventory) {
+            if (!inventory) return;
+            const currentIn = inventory.activeInput || 'none';
+            const activeInputs = Array.isArray(inventory.activeInputs)
+                ? inventory.activeInputs
+                : (currentIn !== 'none' ? [currentIn] : []);
 
             const currentOut = inventory.activeOutput || 'none';
-            const defaultOutOpt = document.createElement('option');
-            defaultOutOpt.value = 'none';
-            defaultOutOpt.textContent = '-- Sin salida (Desconectado) --';
-            const outOptions = [defaultOutOpt];
-            if (Array.isArray(inventory.outputs)) {
-                inventory.outputs.forEach(out => {
-                    const opt = document.createElement('option');
-                    opt.value = out.name;
-                    opt.textContent = `${out.name} (${out.manufacturer || 'General'})`;
-                    if (out.name === currentOut) opt.selected = true;
-                    outOptions.push(opt);
-                    knownDevicesSet.add(out.name);
-                });
-            }
-            selectMidiOut.replaceChildren(...outOptions);
+            const activeOutputs = Array.isArray(inventory.activeOutputs)
+                ? inventory.activeOutputs
+                : (currentOut !== 'none' ? [currentOut] : []);
+
+            renderDevicePortPanel({
+                container: midiInSwitches,
+                statusTag: inputsStatusTag,
+                hiddenSelect: selectMidiIn,
+                ports: inventory.inputs,
+                activeNames: activeInputs,
+                channelMap: inventory.inputChannels || {},
+                kind: 'input',
+                emptyText: '(Sin puertos IN detectados)',
+                noneTitle: 'Desconectar todas las entradas MIDI activas',
+                toggleMsgType: 'toggle_midi_input',
+                noneMsgType: 'set_midi_input',
+                defaultOptText: '-- Sin entrada (Desconectado) --'
+            });
+
+            renderDevicePortPanel({
+                container: midiOutSwitches,
+                statusTag: outputsStatusTag,
+                hiddenSelect: selectMidiOut,
+                ports: inventory.outputs,
+                activeNames: activeOutputs,
+                channelMap: inventory.outputChannels || {},
+                kind: 'output',
+                emptyText: '(Sin puertos OUT detectados)',
+                noneTitle: 'Desconectar todas las salidas MIDI activas',
+                toggleMsgType: 'toggle_midi_output',
+                noneMsgType: 'set_midi_output',
+                defaultOptText: '-- Sin salida (Desconectado) --'
+            });
 
             renderScopePills();
 
-            if (inventory.activeOutput) {
-                valTarget.textContent = inventory.activeOutput;
+            if (activeOutputs.length > 0) {
+                valTarget.textContent = activeOutputs.join(', ');
             } else {
                 valTarget.textContent = 'DESCONECTADO';
             }

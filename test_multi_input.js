@@ -48,9 +48,9 @@ async function testMultiInputSupport() {
     assert.strictEqual(router.isInputActive(devAName), true, 'devA debe estar activo');
     assert.strictEqual(router.getActiveInputNames().length, 1);
 
-    // Habilitar devB concurrentemente (sin cerrar devA)
+    // Habilitar devB concurrentemente (sin cerrar devA), en modo Todos ON para aceptar canal 2
     console.log('[TEST 3] Habilitando devB simultáneamente...');
-    await router.enableInput(devBName);
+    await router.enableInput(devBName, { channel: 'all' });
     assert.strictEqual(router.isInputActive(devAName), true, 'devA debe seguir activo');
     assert.strictEqual(router.isInputActive(devBName), true, 'devB debe estar activo');
     assert.deepStrictEqual(router.getActiveInputNames().sort(), [devAName, devBName].sort());
