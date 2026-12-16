@@ -7,6 +7,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const WebSocket = require('ws');
+const MidiRouter = require('./router');
 const StreamProcessor = require('./processor');
 const TerminalMonitor = require('./midiosc_monitor');
 
@@ -87,12 +88,16 @@ class LiveSentinelApp {
             maxSessions: options.maxSessions || 32,
             wsToken: options.wsToken || process.env.WS_AUTH_TOKEN || null,
             allowedOrigins: Array.isArray(options.allowedOrigins) ? options.allowedOrigins : [],
-            allowedOscHosts
+            allowedOscHosts,
+            controlChannel: options.controlChannel !== undefined
+                ? options.controlChannel
+                : (process.env.MIDI_CONTROL_CHANNEL !== undefined ? process.env.MIDI_CONTROL_CHANNEL : 0)
         };
         this.processor = new StreamProcessor({
             allowedOscHosts: this.options.allowedOscHosts,
             maxSessions: this.options.maxSessions,
-            allowSelfLanIps: !isLoopback
+            allowSelfLanIps: !isLoopback,
+            controlChannel: this.options.controlChannel
         });
         this.terminalMonitor = new TerminalMonitor();
         this.terminalMonitor.setSessionRegistry(this.processor.sessionRegistry);
@@ -109,7 +114,10 @@ class LiveSentinelApp {
         this._warnTimestamps = new Map();
         this.targetMidiIn = null;
         this.targetMidiIns = new Set();
+        this.targetMidiInChannels = new Map();
         this.targetMidiOut = null;
+        this.targetMidiOuts = new Set();
+        this.targetMidiOutChannels = new Map();
     }
 
     _warnThrottled(key, message, intervalMs = 3000) {
@@ -238,14 +246,112 @@ class LiveSentinelApp {
         return !owner || owner === ws || owner.readyState !== WebSocket.OPEN;
     }
 
-    _syncTargetMidiIn() {
+    _canManageHardware(ws) {
+        return Boolean(ws && (ws._isDashboard || !ws._hasOrigin));
+    }
+
+    _ensureHardwareOutAllowed() {
+        if (!this.processor.midiRouter.isRouteAllowed('hardware', 'hardware')) {
+            this.processor.midiRouter.setRoutePermission('hardware', 'out', true);
+            this.broadcastRoutingMatrix();
+        }
+    }
+
+    _syncTargetMidiIn(explicitNone = false) {
         const active = this.processor.midiRouter.getActiveInputNames();
         if (active.length === 0) {
-            this.targetMidiIn = 'none';
+            if (explicitNone || this.targetMidiIn === 'none') {
+                this.targetMidiIn = 'none';
+            } else if (this.targetMidiIns.size > 0) {
+                this.targetMidiIn = Array.from(this.targetMidiIns).join(', ');
+            } else {
+                this.targetMidiIn = null;
+            }
         } else if (active.length === 1) {
             this.targetMidiIn = active[0];
         } else {
             this.targetMidiIn = active.join(', ');
+        }
+    }
+
+    _syncTargetMidiOut(explicitNone = false) {
+        const active = this.processor.midiRouter.getActiveOutputNames();
+        if (active.length === 0) {
+            if (explicitNone || this.targetMidiOut === 'none') {
+                this.targetMidiOut = 'none';
+            } else if (this.targetMidiOuts.size > 0) {
+                this.targetMidiOut = Array.from(this.targetMidiOuts).join(', ');
+            } else {
+                this.targetMidiOut = null;
+            }
+        } else if (active.length === 1) {
+            this.targetMidiOut = active[0];
+        } else {
+            this.targetMidiOut = active.join(', ');
+        }
+    }
+
+    _formatChannelTag(cfg) {
+        if (!cfg || cfg.mode === 'all') return 'Todos ON';
+        if (cfg.mode === 'off') return 'Todos OFF';
+        if (cfg.mode === 'channel') return `Ch ${cfg.channel}`;
+        return 'Todos ON';
+    }
+
+    _buildDeviceInventoryPayload() {
+        const outputs = this.processor.midiRouter.listOutputs();
+        const inputs = this.processor.midiRouter.listInputs();
+        return {
+            type: 'device_inventory',
+            outputs,
+            inputs,
+            activeOutput: this.processor.midiRouter.activeOutputName,
+            activeOutputs: this.processor.midiRouter.getActiveOutputNames(),
+            activeInput: this.processor.midiRouter.activeInputName,
+            activeInputs: this.processor.midiRouter.getActiveInputNames(),
+            inputChannels: this.processor.midiRouter.getInputChannelsSnapshot(),
+            outputChannels: this.processor.midiRouter.getOutputChannelsSnapshot(),
+            controlChannel: this.processor.controlChannel,
+            virtualProxy: this.processor.virtualProxy ? this.processor.virtualProxy.getStatus() : null
+        };
+    }
+
+    _recordRequestedTargets(entries, availableList, targetSet, channelMap) {
+        const list = Array.isArray(entries) ? entries : [entries];
+        for (const entry of list) {
+            if (entry === undefined || entry === null || entry === '' || entry === 'none' || entry === 'off') {
+                continue;
+            }
+            const isObj = typeof entry === 'object' && !Array.isArray(entry);
+            const rawTarget = isObj ? (entry.device ?? entry.name) : entry;
+            const rawFull = (isObj && typeof entry.raw === 'string') ? entry.raw : null;
+            const rawChannel = isObj ? entry.channel : undefined;
+            if (rawTarget === undefined || rawTarget === null || rawTarget === '' || rawTarget === 'none' || rawTarget === 'off') {
+                continue;
+            }
+
+            let resolvedName = null;
+            let effectiveChannel = rawChannel;
+
+            if (rawFull && availableList.some(p => p.name === rawFull) && !(typeof rawTarget === 'string' && availableList.some(p => p.name === rawTarget))) {
+                resolvedName = rawFull;
+                effectiveChannel = undefined;
+            } else if (typeof rawTarget === 'number' || (typeof rawTarget === 'string' && /^\d+$/.test(String(rawTarget).trim()))) {
+                const idx = parseInt(rawTarget, 10);
+                if (idx >= 0 && idx < availableList.length) {
+                    resolvedName = availableList[idx].name;
+                }
+            } else if (typeof rawTarget === 'string') {
+                resolvedName = rawTarget;
+            }
+
+            if (resolvedName) {
+                targetSet.add(resolvedName);
+                const cfg = effectiveChannel !== undefined
+                    ? MidiRouter.normalizeChannelConfig(effectiveChannel)
+                    : { ...MidiRouter.DEFAULT_CHANNEL_CONFIG };
+                channelMap.set(resolvedName, cfg);
+            }
         }
     }
 
@@ -289,47 +395,99 @@ class LiveSentinelApp {
         await this.processor.enableVirtualProxy();
         this.processor.addOscTarget('127.0.0.1', targetOscPort);
 
-        this.targetMidiOut = targetMidi;
-        this.targetMidiIn = targetMidiIn;
+        this.targetMidiOut = null;
+        this.targetMidiOuts.clear();
+        this.targetMidiOutChannels.clear();
+        this.targetMidiIn = null;
+        this.targetMidiIns.clear();
+        this.targetMidiInChannels.clear();
 
         const outputs = this.processor.midiRouter.listOutputs();
-        let portToOpen = targetMidi;
-        if ((portToOpen === undefined || portToOpen === null || portToOpen === '') && targetMidi !== 'none') {
-            const usbPort = outputs.find(o => o.name.toLowerCase().includes('usb'));
-            portToOpen = usbPort ? usbPort.name : null;
-        }
+        const inputs = this.processor.midiRouter.listInputs();
 
-        if (portToOpen !== undefined && portToOpen !== null && portToOpen !== '' && portToOpen !== 'none' && portToOpen !== 'off') {
-            try {
-                const resOut = await this.processor.midiRouter.openOutput(portToOpen);
-                this.targetMidiOut = resOut.name;
-            } catch (err) {
-                console.warn(`[MIDI] No se pudo abrir salida por defecto "${sanitizeTerminal(portToOpen)}": ${sanitizeTerminal(err.message)}. Podrás seleccionarla manualmente desde la consola.`);
+        if (Array.isArray(targetMidi)) {
+            if (targetMidi.length === 0) {
+                this.targetMidiOut = 'none';
+            } else {
+                this._recordRequestedTargets(targetMidi, outputs, this.targetMidiOuts, this.targetMidiOutChannels);
+                try {
+                    await this.processor.midiRouter.setActiveOutputs(targetMidi);
+                    for (const name of this.processor.midiRouter.getActiveOutputNames()) {
+                        this.targetMidiOuts.add(name);
+                        this.targetMidiOutChannels.set(name, this.processor.midiRouter.getOutputChannelConfig(name));
+                    }
+                } catch (err) {
+                    console.warn(`[MIDI] Error al abrir salidas: ${sanitizeTerminal(err.message)}`);
+                }
+                this._syncTargetMidiOut(false);
             }
+        } else if (targetMidi === 'none' || targetMidi === 'off') {
+            this.targetMidiOut = 'none';
         } else {
-            this.targetMidiOut = targetMidi === 'none' ? 'none' : null;
+            const outIsObj = targetMidi && typeof targetMidi === 'object';
+            const outDevice = outIsObj ? (targetMidi.device ?? targetMidi.name) : targetMidi;
+            const outChannel = outIsObj ? targetMidi.channel : undefined;
+            let portToOpen = outDevice;
+            if (portToOpen === undefined || portToOpen === null || portToOpen === '') {
+                const usbPort = outputs.find(o => o.name.toLowerCase().includes('usb'));
+                portToOpen = usbPort ? usbPort.name : null;
+            }
+            if (portToOpen !== undefined && portToOpen !== null && portToOpen !== '' && portToOpen !== 'none' && portToOpen !== 'off') {
+                this._recordRequestedTargets([outIsObj ? targetMidi : portToOpen], outputs, this.targetMidiOuts, this.targetMidiOutChannels);
+                try {
+                    const openTarget = outIsObj ? targetMidi : portToOpen;
+                    const openOpts = (!outIsObj && outChannel !== undefined) ? { replace: true, channel: outChannel } : { replace: true };
+                    const resOut = await this.processor.midiRouter.openOutput(openTarget, openOpts);
+                    if (resOut && resOut.status === 'connected' && resOut.name) {
+                        this.targetMidiOuts.add(resOut.name);
+                        this.targetMidiOutChannels.set(resOut.name, this.processor.midiRouter.getOutputChannelConfig(resOut.name));
+                    }
+                } catch (err) {
+                    console.warn(`[MIDI] No se pudo abrir salida por defecto "${sanitizeTerminal(portToOpen)}": ${sanitizeTerminal(err.message)}. Podrás seleccionarla manualmente desde la consola.`);
+                }
+                this._syncTargetMidiOut(false);
+            } else {
+                this.targetMidiOut = null;
+            }
         }
 
         // Si se especifica targetMidiIn; si es 'none' o null se mantiene explícitamente desconectado
         if (Array.isArray(targetMidiIn)) {
-            try {
-                await this.processor.midiRouter.setActiveInputs(targetMidiIn);
-                this.targetMidiIns = new Set(this.processor.midiRouter.getActiveInputNames());
-                this._syncTargetMidiIn();
-            } catch (err) {
-                console.warn(`[MIDI] Error al abrir entradas: ${err.message}`);
+            if (targetMidiIn.length === 0) {
+                this.targetMidiIn = 'none';
+            } else {
+                this._recordRequestedTargets(targetMidiIn, inputs, this.targetMidiIns, this.targetMidiInChannels);
+                try {
+                    await this.processor.midiRouter.setActiveInputs(targetMidiIn);
+                    for (const name of this.processor.midiRouter.getActiveInputNames()) {
+                        this.targetMidiIns.add(name);
+                        this.targetMidiInChannels.set(name, this.processor.midiRouter.getInputChannelConfig(name));
+                    }
+                } catch (err) {
+                    console.warn(`[MIDI] Error al abrir entradas: ${sanitizeTerminal(err.message)}`);
+                }
+                this._syncTargetMidiIn(false);
             }
-        } else if (targetMidiIn !== undefined && targetMidiIn !== null && targetMidiIn !== '' && targetMidiIn !== 'none' && targetMidiIn !== 'off') {
-            try {
-                const resIn = await this.processor.midiRouter.openInput(targetMidiIn);
-                this.targetMidiIn = resIn.name;
-                this.targetMidiIns = new Set(this.processor.midiRouter.getActiveInputNames());
-            } catch (err) {
-                console.warn(`[MIDI] No se pudo abrir entrada "${sanitizeTerminal(targetMidiIn)}": ${sanitizeTerminal(err.message)}.`);
+        } else if (targetMidiIn === 'none' || targetMidiIn === 'off') {
+            this.targetMidiIn = 'none';
+        } else if (targetMidiIn !== undefined && targetMidiIn !== null && targetMidiIn !== '') {
+            const inIsObj = targetMidiIn && typeof targetMidiIn === 'object';
+            const inDevice = inIsObj ? (targetMidiIn.device ?? targetMidiIn.name) : targetMidiIn;
+            if (inDevice && inDevice !== 'none' && inDevice !== 'off') {
+                this._recordRequestedTargets([targetMidiIn], inputs, this.targetMidiIns, this.targetMidiInChannels);
+                try {
+                    const resIn = await this.processor.midiRouter.openInput(targetMidiIn, { replace: true });
+                    if (resIn && resIn.status === 'connected' && resIn.name) {
+                        this.targetMidiIns.add(resIn.name);
+                        this.targetMidiInChannels.set(resIn.name, this.processor.midiRouter.getInputChannelConfig(resIn.name));
+                    }
+                } catch (err) {
+                    console.warn(`[MIDI] No se pudo abrir entrada "${sanitizeTerminal(inDevice)}": ${sanitizeTerminal(err.message)}.`);
+                }
+                this._syncTargetMidiIn(false);
             }
         } else {
-            this.targetMidiIn = targetMidiIn === 'none' ? 'none' : null;
-            this.targetMidiIns.clear();
+            this.targetMidiIn = null;
         }
 
         this.printDeviceInventory();
@@ -340,6 +498,15 @@ class LiveSentinelApp {
 
         // Suscribir el monitor de consola
         this.processor.subscribe((event) => {
+            // Eventos de control bidireccional opt-in siempre llegan incluso en Bypass
+            if (event && event.protocol === 'control') {
+                const controlPayload = JSON.stringify({ type: 'midi_control', data: event });
+                for (const ws of this.webClients) {
+                    this._safeSend(ws, controlPayload);
+                }
+                return;
+            }
+
             // Si el modo Bypass está activo, no alimentar terminal ni serializar hacia WebSockets
             if (this.isBypass) return;
 
@@ -369,17 +536,7 @@ class LiveSentinelApp {
                         try {
                             await this.processor.midiRouter.refresh();
                         } catch (_) {}
-                        const outputs = this.processor.midiRouter.listOutputs();
-                        const inputs = this.processor.midiRouter.listInputs();
-                        const payload = JSON.stringify({
-                            type: 'device_inventory',
-                            outputs,
-                            inputs,
-                            activeOutput: this.processor.midiRouter.activeOutputName,
-                            activeInput: this.processor.midiRouter.activeInputName,
-                            activeInputs: this.processor.midiRouter.getActiveInputNames(),
-                            virtualProxy: this.processor.virtualProxy ? this.processor.virtualProxy.getStatus() : null
-                        });
+                        const payload = JSON.stringify(this._buildDeviceInventoryPayload());
                         const headers = { 'Content-Type': 'application/json' };
                         const origin = req.headers.origin;
                         if (origin && (this._isDashboardOrigin(origin, HTTP_PORT, displayHost) || explicitOrigins.has(origin))) {
@@ -491,7 +648,9 @@ class LiveSentinelApp {
 
         this.wss.on('connection', (ws, req) => {
             ws.on('error', () => {});
-            ws._isDashboard = Boolean(req && req.headers && req.headers.origin && this._isDashboardOrigin(req.headers.origin, HTTP_PORT, displayHost));
+            const originHeader = req && req.headers ? req.headers.origin : undefined;
+            ws._hasOrigin = Boolean(originHeader);
+            ws._isDashboard = Boolean(originHeader && this._isDashboardOrigin(originHeader, HTTP_PORT, displayHost));
             this.webClients.add(ws);
             this.wsOwnedClients.set(ws, new Set());
 
@@ -536,6 +695,10 @@ class LiveSentinelApp {
                     }
 
                     if (msg.type === 'set_routing') {
+                        if (!this._canManageHardware(ws)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Solo el dashboard autorizado puede modificar el ruteo del host.' }));
+                            return;
+                        }
                         // msg: { target: 'hardware' | 'osc' | 'app_b', direction: 'out', allowed: false }
                         if (msg.target && msg.direction !== undefined && msg.allowed !== undefined) {
                             if (!this.processor.midiRouter.hasRouteTarget(msg.target)) {
@@ -544,8 +707,10 @@ class LiveSentinelApp {
                             }
                             this.processor.midiRouter.setRoutePermission(msg.target, msg.direction, msg.allowed);
                             if (msg.target === 'hardware' && msg.direction === 'out' && !msg.allowed) {
-                                // Si se desactiva el dispatch MIDI, enviar pánico y desenganchar salida física activa
+                                // Si se desactiva el dispatch MIDI, enviar pánico y desenganchar salidas físicas activas
                                 this.processor.midiRouter.closeOutput();
+                                this.targetMidiOuts.clear();
+                                this.targetMidiOutChannels.clear();
                                 this.targetMidiOut = 'none';
                                 this.broadcastDeviceInventory();
                             }
@@ -621,14 +786,58 @@ class LiveSentinelApp {
                     }
 
                     if (msg.type === 'set_midi_output') {
+                        if (!this._canManageHardware(ws)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Solo el dashboard autorizado puede modificar puertos MIDI del host.' }));
+                            return;
+                        }
                         try {
-                            if (!msg.device || msg.device === 'none') {
-                                this.targetMidiOut = 'none';
-                                this.processor.midiRouter.closeOutput();
+                            const opts = msg.channel !== undefined ? { channel: msg.channel } : {};
+                            await this.setMidiOutput(msg.device, opts);
+                        } catch (e) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
+                        }
+                        return;
+                    }
+
+                    if (msg.type === 'toggle_midi_output') {
+                        if (!this._canManageHardware(ws)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Solo el dashboard autorizado puede modificar puertos MIDI del host.' }));
+                            return;
+                        }
+                        if (msg.device === undefined || msg.device === null || msg.device === '') {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Dispositivo MIDI OUT requerido.' }));
+                            return;
+                        }
+                        try {
+                            if (msg.enabled) {
+                                const opts = msg.channel !== undefined ? { channel: msg.channel } : {};
+                                await this.enableMidiOutput(msg.device, opts);
                             } else {
-                                const res = await this.processor.midiRouter.openOutput(msg.device);
-                                this.targetMidiOut = res && res.name ? res.name : msg.device;
+                                this.disableMidiOutput(msg.device);
                             }
+                        } catch (e) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
+                        }
+                        return;
+                    }
+
+                    if (msg.type === 'set_midi_outputs') {
+                        if (!this._canManageHardware(ws)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Solo el dashboard autorizado puede modificar puertos MIDI del host.' }));
+                            return;
+                        }
+                        try {
+                            const devs = Array.isArray(msg.devices) ? msg.devices : [];
+                            if (devs.length > 0) {
+                                this._ensureHardwareOutAllowed();
+                            }
+                            await this.processor.midiRouter.setActiveOutputs(devs);
+                            this.targetMidiOuts = new Set(this.processor.midiRouter.getActiveOutputNames());
+                            this.targetMidiOutChannels.clear();
+                            for (const name of this.targetMidiOuts) {
+                                this.targetMidiOutChannels.set(name, this.processor.midiRouter.getOutputChannelConfig(name));
+                            }
+                            this._syncTargetMidiOut(this.targetMidiOuts.size === 0);
                             this.broadcastDeviceInventory();
                         } catch (e) {
                             this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
@@ -637,18 +846,13 @@ class LiveSentinelApp {
                     }
 
                     if (msg.type === 'set_midi_input') {
+                        if (!this._canManageHardware(ws)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Solo el dashboard autorizado puede modificar puertos MIDI del host.' }));
+                            return;
+                        }
                         try {
-                            if (!msg.device || msg.device === 'none') {
-                                this.targetMidiIn = 'none';
-                                this.targetMidiIns.clear();
-                                this.processor.midiRouter.closeInput();
-                            } else {
-                                const res = await this.processor.midiRouter.openInput(msg.device);
-                                const resolvedName = res && res.name ? res.name : msg.device;
-                                this.targetMidiIn = resolvedName;
-                                this.targetMidiIns = new Set([resolvedName]);
-                            }
-                            this.broadcastDeviceInventory();
+                            const opts = msg.channel !== undefined ? { channel: msg.channel } : {};
+                            await this.setMidiInput(msg.device, opts);
                         } catch (e) {
                             this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
                         }
@@ -656,23 +860,21 @@ class LiveSentinelApp {
                     }
 
                     if (msg.type === 'toggle_midi_input') {
+                        if (!this._canManageHardware(ws)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Solo el dashboard autorizado puede modificar puertos MIDI del host.' }));
+                            return;
+                        }
+                        if (msg.device === undefined || msg.device === null || msg.device === '') {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Dispositivo MIDI IN requerido.' }));
+                            return;
+                        }
                         try {
-                            const dev = msg.device;
-                            const shouldEnable = !!msg.enabled;
-                            if (shouldEnable) {
-                                const res = await this.processor.midiRouter.enableInput(dev);
-                                if (res && res.name) this.targetMidiIns.add(res.name);
+                            if (msg.enabled) {
+                                const opts = msg.channel !== undefined ? { channel: msg.channel } : {};
+                                await this.enableMidiInput(msg.device, opts);
                             } else {
-                                const before = this.processor.midiRouter.getActiveInputNames();
-                                this.processor.midiRouter.disableInput(dev);
-                                const after = new Set(this.processor.midiRouter.getActiveInputNames());
-                                for (const name of before) {
-                                    if (!after.has(name)) this.targetMidiIns.delete(name);
-                                }
-                                this.targetMidiIns.delete(dev);
+                                this.disableMidiInput(msg.device);
                             }
-                            this._syncTargetMidiIn();
-                            this.broadcastDeviceInventory();
                         } catch (e) {
                             this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
                         }
@@ -680,12 +882,33 @@ class LiveSentinelApp {
                     }
 
                     if (msg.type === 'set_midi_inputs') {
+                        if (!this._canManageHardware(ws)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Solo el dashboard autorizado puede modificar puertos MIDI del host.' }));
+                            return;
+                        }
                         try {
                             const devs = Array.isArray(msg.devices) ? msg.devices : [];
                             await this.processor.midiRouter.setActiveInputs(devs);
                             this.targetMidiIns = new Set(this.processor.midiRouter.getActiveInputNames());
-                            this._syncTargetMidiIn();
+                            this.targetMidiInChannels.clear();
+                            for (const name of this.targetMidiIns) {
+                                this.targetMidiInChannels.set(name, this.processor.midiRouter.getInputChannelConfig(name));
+                            }
+                            this._syncTargetMidiIn(this.targetMidiIns.size === 0);
                             this.broadcastDeviceInventory();
+                        } catch (e) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
+                        }
+                        return;
+                    }
+
+                    if (msg.type === 'set_device_channel') {
+                        if (!this._canManageHardware(ws)) {
+                            this._safeSend(ws, JSON.stringify({ type: 'error', message: 'Solo el dashboard autorizado puede modificar canales MIDI del host.' }));
+                            return;
+                        }
+                        try {
+                            await this.setMidiChannel(msg.kind, msg.device, msg.channel);
                         } catch (e) {
                             this._safeSend(ws, JSON.stringify({ type: 'error', message: e.message }));
                         }
@@ -809,9 +1032,11 @@ class LiveSentinelApp {
                 let stateChanged = false;
 
                 // Podar inmediatamente handles desconectados del bus USB para permitir reconexión al volver a enchufar
-                const prunedOut = this.processor.midiRouter.pruneDisconnectedOutput(outputNames);
-                if (prunedOut) {
-                    console.warn(`[WATCHDOG::HW] Salida MIDI desconectada: "${sanitizeTerminal(prunedOut)}"`);
+                const prunedOuts = this.processor.midiRouter.pruneDisconnectedOutputs(outputNames);
+                if (prunedOuts.length > 0) {
+                    for (const name of prunedOuts) {
+                        console.warn(`[WATCHDOG::HW] Salida MIDI desconectada: "${sanitizeTerminal(name)}"`);
+                    }
                     stateChanged = true;
                 }
                 const prunedIns = this.processor.midiRouter.pruneDisconnectedInputs(inputNames);
@@ -822,41 +1047,58 @@ class LiveSentinelApp {
                     stateChanged = true;
                 }
 
-                const outActive = this.processor.midiRouter.activeOutputName;
+                const activeOutNames = this.processor.midiRouter.getActiveOutputNames();
                 const inActive = this.processor.midiRouter.activeInputName;
 
-                // 1. Verificar salida física: solo reconectar si NO se eligió 'none' y hardware OUT está habilitado
+                // 1. Verificar salidas físicas: solo reconectar si NO se eligió 'none' y hardware OUT está habilitado
                 const isHardwareOutAllowed = this.processor.midiRouter.isRouteAllowed('hardware', 'hardware');
-                if (this.targetMidiOut !== 'none' && isHardwareOutAllowed) {
-                    const outExists = outActive && outputNames.includes(outActive);
-                    if (!outExists) {
-                        let portToOpen = null;
-                        if (this.targetMidiOut) {
-                            const exact = outputs.find(o => o.name === this.targetMidiOut);
-                            portToOpen = exact ? exact.name : null;
-                        } else {
-                            const usbOut = outputs.find(o => o.name.toLowerCase().includes('usb'));
-                            portToOpen = usbOut ? usbOut.name : null;
-                        }
-
-                        if (portToOpen && portToOpen !== outActive) {
+                if (this.targetMidiOut === 'none' || !isHardwareOutAllowed) {
+                    if (activeOutNames.length > 0) {
+                        this.processor.midiRouter.closeOutput();
+                        stateChanged = true;
+                    }
+                } else if (this.targetMidiOuts.size > 0) {
+                    for (const targetName of this.targetMidiOuts) {
+                        if (!activeOutNames.includes(targetName) && outputNames.includes(targetName)) {
                             try {
-                                const resOut = await this.processor.midiRouter.openOutput(portToOpen);
-                                if (!this.targetMidiOut && resOut && resOut.name) {
-                                    this.targetMidiOut = resOut.name;
-                                }
-                                console.log(`[WATCHDOG::HW] Salida MIDI reconectada: "${sanitizeTerminal(portToOpen)}"`);
+                                const savedCfg = this.targetMidiOutChannels.get(targetName);
+                                await this.processor.midiRouter.enableOutput(
+                                    targetName,
+                                    savedCfg ? { channel: savedCfg } : {}
+                                );
+                                console.log(`[WATCHDOG::HW] Salida MIDI reconectada: "${sanitizeTerminal(targetName)}"`);
                                 stateChanged = true;
                             } catch (_) {}
                         }
                     }
-                } else if ((this.targetMidiOut === 'none' || !isHardwareOutAllowed) && outActive) {
-                    // Si el usuario eligió 'none' o apagó el dispatch MIDI, asegurar que la salida quede cerrada con pánico
-                    this.processor.midiRouter.closeOutput();
-                    stateChanged = true;
+                    if (stateChanged) {
+                        this._syncTargetMidiOut(false);
+                    }
+                } else if (activeOutNames.length === 0) {
+                    let portToOpen = null;
+                    if (this.targetMidiOut) {
+                        const exact = outputs.find(o => o.name === this.targetMidiOut);
+                        portToOpen = exact ? exact.name : null;
+                    } else {
+                        const usbOut = outputs.find(o => o.name.toLowerCase().includes('usb'));
+                        portToOpen = usbOut ? usbOut.name : null;
+                    }
+
+                    if (portToOpen) {
+                        try {
+                            const resOut = await this.processor.midiRouter.openOutput(portToOpen);
+                            if (resOut && resOut.name) {
+                                this.targetMidiOut = resOut.name;
+                                this.targetMidiOuts.add(resOut.name);
+                                this.targetMidiOutChannels.set(resOut.name, this.processor.midiRouter.getOutputChannelConfig(resOut.name));
+                            }
+                            console.log(`[WATCHDOG::HW] Salida MIDI reconectada: "${sanitizeTerminal(portToOpen)}"`);
+                            stateChanged = true;
+                        } catch (_) {}
+                    }
                 }
 
-                // 2. Verificar entrada física: solo reconectar si el usuario tiene puertos asignados y NO eligió 'none'
+                // 2. Verificar entradas físicas: solo reconectar si el usuario tiene puertos asignados y NO eligió 'none'
                 if (this.targetMidiIn === 'none') {
                     if (this.processor.midiRouter.getActiveInputNames().length > 0) {
                         this.processor.midiRouter.closeInput();
@@ -867,11 +1109,18 @@ class LiveSentinelApp {
                     for (const targetName of this.targetMidiIns) {
                         if (!activeNames.includes(targetName) && inputNames.includes(targetName)) {
                             try {
-                                await this.processor.midiRouter.enableInput(targetName);
+                                const savedCfg = this.targetMidiInChannels.get(targetName);
+                                await this.processor.midiRouter.enableInput(
+                                    targetName,
+                                    savedCfg ? { channel: savedCfg } : {}
+                                );
                                 console.log(`[WATCHDOG::HW] Entrada MIDI reconectada: "${sanitizeTerminal(targetName)}"`);
                                 stateChanged = true;
                             } catch (_) {}
                         }
+                    }
+                    if (stateChanged) {
+                        this._syncTargetMidiIn(false);
                     }
                 } else if (this.targetMidiIn && this.targetMidiIn !== 'none') {
                     const inExists = inActive && inputNames.includes(inActive);
@@ -903,18 +1152,7 @@ class LiveSentinelApp {
     sendDeviceInventory(ws) {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
         try {
-            const outputs = this.processor.midiRouter.listOutputs();
-            const inputs = this.processor.midiRouter.listInputs();
-            const activeInputs = this.processor.midiRouter.getActiveInputNames();
-            const payload = JSON.stringify({
-                type: 'device_inventory',
-                outputs,
-                inputs,
-                activeOutput: this.processor.midiRouter.activeOutputName,
-                activeInput: this.processor.midiRouter.activeInputName,
-                activeInputs,
-                virtualProxy: this.processor.virtualProxy ? this.processor.virtualProxy.getStatus() : null
-            });
+            const payload = JSON.stringify(this._buildDeviceInventoryPayload());
             this._safeSend(ws, payload);
         } catch (e) {}
     }
@@ -926,15 +1164,16 @@ class LiveSentinelApp {
     }
 
     getDeviceInventory() {
-        const outputs = this.processor.midiRouter.listOutputs();
-        const inputs = this.processor.midiRouter.listInputs();
-        const activeInputs = this.processor.midiRouter.getActiveInputNames();
+        const inv = this._buildDeviceInventoryPayload();
         return {
-            inputs,
-            outputs,
-            activeInput: this.processor.midiRouter.activeInputName,
-            activeInputs,
-            activeOutput: this.processor.midiRouter.activeOutputName
+            inputs: inv.inputs,
+            outputs: inv.outputs,
+            activeInput: inv.activeInput,
+            activeInputs: inv.activeInputs,
+            activeOutput: inv.activeOutput,
+            activeOutputs: inv.activeOutputs,
+            inputChannels: inv.inputChannels,
+            outputChannels: inv.outputChannels
         };
     }
 
@@ -949,7 +1188,8 @@ class LiveSentinelApp {
         } else {
             inv.inputs.forEach((inp, idx) => {
                 const isActive = inv.activeInputs && inv.activeInputs.includes(inp.name);
-                const statusTag = isActive ? ' [ACTIVO *]' : ' [inactivo]';
+                const chTag = isActive ? ` | ${this._formatChannelTag(inv.inputChannels[inp.name])}` : '';
+                const statusTag = isActive ? ` [ACTIVO *${chTag}]` : ' [inactivo]';
                 console.log(`  [${idx}] ${sanitizeTerminal(inp.name)}${statusTag}`);
             });
         }
@@ -959,38 +1199,156 @@ class LiveSentinelApp {
             console.log('  (Ningún puerto MIDI de salida detectado)');
         } else {
             inv.outputs.forEach((out, idx) => {
-                const isActive = inv.activeOutput && inv.activeOutput === out.name;
-                const statusTag = isActive ? ' [ACTIVO *]' : ' [inactivo]';
+                const isActive = inv.activeOutputs && inv.activeOutputs.includes(out.name);
+                const chTag = isActive ? ` | ${this._formatChannelTag(inv.outputChannels[out.name])}` : '';
+                const statusTag = isActive ? ` [ACTIVO *${chTag}]` : ' [inactivo]';
                 console.log(`  [${idx}] ${sanitizeTerminal(out.name)}${statusTag}`);
             });
         }
         console.log('================================================================\n');
     }
 
-    async setMidiOutput(device) {
+    async setMidiOutput(device, options = {}) {
         if (device === undefined || device === null || device === '' || device === 'none' || device === 'off') {
             this.targetMidiOut = 'none';
+            this.targetMidiOuts.clear();
+            this.targetMidiOutChannels.clear();
             this.processor.midiRouter.closeOutput();
             this.broadcastDeviceInventory();
-            return { status: 'disconnected', name: null };
+            return { status: 'disconnected', name: null, activeOutputs: [] };
         }
-        const res = await this.processor.midiRouter.openOutput(device);
-        this.targetMidiOut = res.name;
+        this._ensureHardwareOutAllowed();
+        const opts = { replace: true };
+        if (options && options.channel !== undefined) opts.channel = options.channel;
+        const res = await this.processor.midiRouter.openOutput(device, opts);
+        if (res && res.status === 'connected' && res.name) {
+            this.targetMidiOuts = new Set([res.name]);
+            this.targetMidiOutChannels.clear();
+            this.targetMidiOutChannels.set(res.name, this.processor.midiRouter.getOutputChannelConfig(res.name));
+            if (this.targetMidiOut === 'none') this.targetMidiOut = null;
+        }
+        this._syncTargetMidiOut(this.targetMidiOuts.size === 0);
         this.broadcastDeviceInventory();
         return res;
     }
 
-    async setMidiInput(device) {
+    async enableMidiOutput(device, options = {}) {
+        this._ensureHardwareOutAllowed();
+        const opts = options && options.channel !== undefined ? { channel: options.channel } : {};
+        const res = await this.processor.midiRouter.enableOutput(device, opts);
+        if (res && res.status === 'connected' && res.name) {
+            this.targetMidiOuts.add(res.name);
+            this.targetMidiOutChannels.set(res.name, this.processor.midiRouter.getOutputChannelConfig(res.name));
+            if (this.targetMidiOut === 'none') this.targetMidiOut = null;
+        }
+        this._syncTargetMidiOut(this.targetMidiOuts.size === 0);
+        this.broadcastDeviceInventory();
+        return res;
+    }
+
+    disableMidiOutput(device) {
+        if (device === undefined || device === null || device === '' || device === 'all' || device === 'none') {
+            this.targetMidiOut = 'none';
+            this.targetMidiOuts.clear();
+            this.targetMidiOutChannels.clear();
+            const res = this.processor.midiRouter.closeOutput();
+            this.broadcastDeviceInventory();
+            return res;
+        }
+        const before = this.processor.midiRouter.getActiveOutputNames();
+        const res = this.processor.midiRouter.disableOutput(device);
+        const after = new Set(this.processor.midiRouter.getActiveOutputNames());
+        for (const name of before) {
+            if (!after.has(name)) {
+                this.targetMidiOuts.delete(name);
+                this.targetMidiOutChannels.delete(name);
+            }
+        }
+        this.targetMidiOuts.delete(device);
+        this.targetMidiOutChannels.delete(device);
+        this._syncTargetMidiOut(this.targetMidiOuts.size === 0);
+        this.broadcastDeviceInventory();
+        return res;
+    }
+
+    async setMidiInput(device, options = {}) {
         if (device === undefined || device === null || device === '' || device === 'none' || device === 'off') {
             this.targetMidiIn = 'none';
             this.targetMidiIns.clear();
+            this.targetMidiInChannels.clear();
             this.processor.midiRouter.closeInput();
             this.broadcastDeviceInventory();
-            return { status: 'disconnected', name: null };
+            return { status: 'disconnected', name: null, activeInputs: [] };
         }
-        const res = await this.processor.midiRouter.openInput(device);
-        this.targetMidiIns = new Set(res && res.name ? [res.name] : []);
-        this._syncTargetMidiIn();
+        const opts = { replace: true };
+        if (options && options.channel !== undefined) opts.channel = options.channel;
+        const res = await this.processor.midiRouter.openInput(device, opts);
+        if (res && res.status === 'connected' && res.name) {
+            this.targetMidiIns = new Set([res.name]);
+            this.targetMidiInChannels.clear();
+            this.targetMidiInChannels.set(res.name, this.processor.midiRouter.getInputChannelConfig(res.name));
+            if (this.targetMidiIn === 'none') this.targetMidiIn = null;
+        }
+        this._syncTargetMidiIn(this.targetMidiIns.size === 0);
+        this.broadcastDeviceInventory();
+        return res;
+    }
+
+    async enableMidiInput(device, options = {}) {
+        const opts = options && options.channel !== undefined ? { channel: options.channel } : {};
+        const res = await this.processor.midiRouter.enableInput(device, opts);
+        if (res && res.status === 'connected' && res.name) {
+            this.targetMidiIns.add(res.name);
+            this.targetMidiInChannels.set(res.name, this.processor.midiRouter.getInputChannelConfig(res.name));
+            if (this.targetMidiIn === 'none') this.targetMidiIn = null;
+        }
+        this._syncTargetMidiIn(this.targetMidiIns.size === 0);
+        this.broadcastDeviceInventory();
+        return res;
+    }
+
+    disableMidiInput(device) {
+        if (device === undefined || device === null || device === '' || device === 'all' || device === 'none') {
+            this.targetMidiIn = 'none';
+            this.targetMidiIns.clear();
+            this.targetMidiInChannels.clear();
+            const res = this.processor.midiRouter.closeInput();
+            this.broadcastDeviceInventory();
+            return res;
+        }
+        const before = this.processor.midiRouter.getActiveInputNames();
+        const res = this.processor.midiRouter.disableInput(device);
+        const after = new Set(this.processor.midiRouter.getActiveInputNames());
+        for (const name of before) {
+            if (!after.has(name)) {
+                this.targetMidiIns.delete(name);
+                this.targetMidiInChannels.delete(name);
+            }
+        }
+        this.targetMidiIns.delete(device);
+        this.targetMidiInChannels.delete(device);
+        this._syncTargetMidiIn(this.targetMidiIns.size === 0);
+        this.broadcastDeviceInventory();
+        return res;
+    }
+
+    async setMidiChannel(kind, device, channel) {
+        if (kind !== 'input' && kind !== 'output') {
+            throw new Error('El tipo de dispositivo debe ser "input" o "output".');
+        }
+        const validNumeric = typeof device === 'number' && Number.isInteger(device) && device >= 0;
+        const validString = typeof device === 'string' && device.trim() !== '';
+        if (!validNumeric && !validString) {
+            throw new Error('Nombre o índice de dispositivo requerido.');
+        }
+        if (kind === 'input') {
+            const res = this.processor.midiRouter.setInputChannel(device, channel);
+            this.targetMidiInChannels.set(res.device, { mode: res.mode, channel: res.channel });
+            this.broadcastDeviceInventory();
+            return res;
+        }
+        const res = await this.processor.midiRouter.setOutputChannel(device, channel);
+        this.targetMidiOutChannels.set(res.device, { mode: res.mode, channel: res.channel });
         this.broadcastDeviceInventory();
         return res;
     }

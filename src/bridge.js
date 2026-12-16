@@ -9,6 +9,7 @@
  */
 
 const StreamProcessor = require('./processor');
+const MidiRouter = require('./router');
 
 function sanitizeTerminal(val) {
     return String(val ?? '').replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
@@ -16,6 +17,10 @@ function sanitizeTerminal(val) {
 
 class LiveBridgeEngine {
     constructor(options = {}) {
+        const controlChannel = options.controlChannel !== undefined
+            ? options.controlChannel
+            : (process.env.MIDI_CONTROL_CHANNEL !== undefined ? process.env.MIDI_CONTROL_CHANNEL : 0);
+
         this.options = {
             targetMidiIn: options.targetMidiIn || null,
             targetMidiOut: options.targetMidiOut || null,
@@ -24,10 +29,11 @@ class LiveBridgeEngine {
             autoReconnect: options.autoReconnect !== false,
             pollIntervalMs: options.pollIntervalMs || 2500,
             logHeartbeat: options.logHeartbeat !== false,
-            ...options
+            ...options,
+            controlChannel
         };
 
-        this.processor = new StreamProcessor();
+        this.processor = new StreamProcessor({ controlChannel: this.options.controlChannel });
         this.isRunning = false;
         this.reconnectTimer = null;
         this._watchdogRunning = false;
@@ -74,53 +80,85 @@ class LiveBridgeEngine {
         return this.getStatus();
     }
 
+    _resolveTargetSpecs(targetOption, available) {
+        if (targetOption === 'none' || targetOption === 'off' || (Array.isArray(targetOption) && targetOption.length === 0)) {
+            return 'none';
+        }
+        if (targetOption === undefined || targetOption === null || targetOption === '') {
+            const usbPort = available.find(p => p.name.toLowerCase().includes('usb'));
+            return usbPort ? [{ name: usbPort.name, channel: 'all' }] : [];
+        }
+
+        const list = Array.isArray(targetOption) ? targetOption : [targetOption];
+        const resolved = new Map();
+        for (const entry of list) {
+            if (entry === undefined || entry === null || entry === '' || entry === 'none' || entry === 'off') {
+                continue;
+            }
+            const isObj = typeof entry === 'object' && !Array.isArray(entry);
+            const rawTarget = isObj ? (entry.device ?? entry.name) : entry;
+            const rawFull = (isObj && typeof entry.raw === 'string') ? entry.raw : null;
+            let channel = isObj ? entry.channel : undefined;
+            if (rawTarget === undefined || rawTarget === null || rawTarget === '' || rawTarget === 'none' || rawTarget === 'off') {
+                continue;
+            }
+
+            let matchedName = null;
+            if (rawFull && available.some(p => p.name === rawFull) && !(typeof rawTarget === 'string' && available.some(p => p.name === rawTarget))) {
+                matchedName = rawFull;
+                channel = undefined;
+            } else if (typeof rawTarget === 'number' || (typeof rawTarget === 'string' && /^\d+$/.test(String(rawTarget).trim()))) {
+                const idx = parseInt(rawTarget, 10);
+                if (idx >= 0 && idx < available.length) {
+                    matchedName = available[idx].name;
+                }
+            } else if (typeof rawTarget === 'string') {
+                const exact = available.find(p => p.name === rawTarget);
+                const partial = exact || available.find(p => p.name.toLowerCase().includes(rawTarget.toLowerCase()));
+                if (partial) matchedName = partial.name;
+            }
+
+            if (matchedName) {
+                resolved.set(matchedName, channel !== undefined ? MidiRouter.normalizeChannelConfig(channel) : { ...MidiRouter.DEFAULT_CHANNEL_CONFIG });
+            }
+        }
+
+        return Array.from(resolved.entries()).map(([name, cfg]) => ({ name, channel: cfg }));
+    }
+
     async _resolveAndOpenPorts() {
         const outputs = this.processor.midiRouter.listOutputs();
         const inputs = this.processor.midiRouter.listInputs();
         const isHardwareOutAllowed = this.processor.midiRouter.isRouteAllowed('hardware', 'hardware');
 
-        // 1. Resolver y abrir salida física
-        if (this.options.targetMidiOut !== 'none' && isHardwareOutAllowed) {
-            let outToOpen = null;
-            if (this.options.targetMidiOut) {
-                const exactOut = outputs.find(o => o.name === this.options.targetMidiOut);
-                const matchedOut = exactOut || outputs.find(o => o.name.toLowerCase().includes(String(this.options.targetMidiOut).toLowerCase()));
-                outToOpen = matchedOut ? matchedOut.name : null;
-            } else {
-                const usbOut = outputs.find(o => o.name.toLowerCase().includes('usb'));
-                outToOpen = usbOut ? usbOut.name : null;
-            }
-
-            if (outToOpen && outToOpen !== this.processor.midiRouter.activeOutputName) {
-                try {
-                    const resOut = await this.processor.midiRouter.openOutput(outToOpen);
-                    this.lastOutputName = (resOut && resOut.name) ? resOut.name : outToOpen;
-                    console.log(`[LIVE-BRIDGE::HW] Puerto Salida abierto: "${sanitizeTerminal(this.lastOutputName)}"`);
-                } catch (err) {
-                    console.warn(`[LIVE-BRIDGE::HW] Advertencia salida "${sanitizeTerminal(outToOpen)}": ${sanitizeTerminal(err.message)}`);
+        // 1. Resolver y abrir salidas físicas (multi-puerto con canal independiente)
+        const outSpecs = this._resolveTargetSpecs(this.options.targetMidiOut, outputs);
+        if (outSpecs !== 'none' && isHardwareOutAllowed) {
+            for (const spec of outSpecs) {
+                if (!this.processor.midiRouter.isOutputActive(spec.name)) {
+                    try {
+                        const resOut = await this.processor.midiRouter.enableOutput(spec.name, { channel: spec.channel });
+                        this.lastOutputName = (resOut && resOut.name) ? resOut.name : spec.name;
+                        console.log(`[LIVE-BRIDGE::HW] Puerto Salida abierto: "${sanitizeTerminal(this.lastOutputName)}"`);
+                    } catch (err) {
+                        console.warn(`[LIVE-BRIDGE::HW] Advertencia salida "${sanitizeTerminal(spec.name)}": ${sanitizeTerminal(err.message)}`);
+                    }
                 }
             }
         }
 
-        // 2. Resolver y abrir entrada física
-        if (this.options.targetMidiIn !== 'none') {
-            let inToOpen = null;
-            if (this.options.targetMidiIn) {
-                const exactIn = inputs.find(i => i.name === this.options.targetMidiIn);
-                const matchedIn = exactIn || inputs.find(i => i.name.toLowerCase().includes(String(this.options.targetMidiIn).toLowerCase()));
-                inToOpen = matchedIn ? matchedIn.name : null;
-            } else {
-                const usbIn = inputs.find(i => i.name.toLowerCase().includes('usb'));
-                inToOpen = usbIn ? usbIn.name : null;
-            }
-
-            if (inToOpen && inToOpen !== this.processor.midiRouter.activeInputName) {
-                try {
-                    const resIn = await this.processor.midiRouter.openInput(inToOpen);
-                    this.lastInputName = (resIn && resIn.name) ? resIn.name : inToOpen;
-                    console.log(`[LIVE-BRIDGE::HW] Puerto Entrada abierto: "${sanitizeTerminal(this.lastInputName)}"`);
-                } catch (err) {
-                    console.warn(`[LIVE-BRIDGE::HW] Advertencia entrada "${sanitizeTerminal(inToOpen)}": ${sanitizeTerminal(err.message)}`);
+        // 2. Resolver y abrir entradas físicas (multi-puerto con canal independiente)
+        const inSpecs = this._resolveTargetSpecs(this.options.targetMidiIn, inputs);
+        if (inSpecs !== 'none') {
+            for (const spec of inSpecs) {
+                if (!this.processor.midiRouter.isInputActive(spec.name)) {
+                    try {
+                        const resIn = await this.processor.midiRouter.enableInput(spec.name, { channel: spec.channel });
+                        this.lastInputName = (resIn && resIn.name) ? resIn.name : spec.name;
+                        console.log(`[LIVE-BRIDGE::HW] Puerto Entrada abierto: "${sanitizeTerminal(this.lastInputName)}"`);
+                    } catch (err) {
+                        console.warn(`[LIVE-BRIDGE::HW] Advertencia entrada "${sanitizeTerminal(spec.name)}": ${sanitizeTerminal(err.message)}`);
+                    }
                 }
             }
         }
@@ -140,32 +178,34 @@ class LiveBridgeEngine {
                 const outputNames = outputs.map(o => o.name);
                 const inputNames = inputs.map(i => i.name);
 
-                this.processor.midiRouter.pruneDisconnectedOutput(outputNames);
+                this.processor.midiRouter.pruneDisconnectedOutputs(outputNames);
                 this.processor.midiRouter.pruneDisconnectedInputs(inputNames);
 
-                const outActive = this.processor.midiRouter.activeOutputName;
-                const inActive = this.processor.midiRouter.activeInputName;
+                const activeOuts = this.processor.midiRouter.getActiveOutputNames();
+                const activeIns = this.processor.midiRouter.getActiveInputNames();
 
                 let needOutReconnect = false;
                 let needInReconnect = false;
 
-                // Verificar si el puerto de salida activo sigue existiendo en el bus
+                // Verificar salidas activas frente a destinos configurados
                 const isHardwareOutAllowed = this.processor.midiRouter.isRouteAllowed('hardware', 'hardware');
-                if (this.options.targetMidiOut !== 'none' && isHardwareOutAllowed) {
-                    const outExists = outActive && outputNames.includes(outActive);
-                    if (!outExists || !outActive) {
-                        needOutReconnect = true;
+                const desiredOuts = this._resolveTargetSpecs(this.options.targetMidiOut, outputs);
+                if (desiredOuts === 'none' || !isHardwareOutAllowed) {
+                    if (activeOuts.length > 0) {
+                        this.processor.midiRouter.closeOutput();
                     }
-                } else if ((this.options.targetMidiOut === 'none' || !isHardwareOutAllowed) && outActive) {
-                    this.processor.midiRouter.closeOutput();
+                } else if (desiredOuts.some(s => !activeOuts.includes(s.name))) {
+                    needOutReconnect = true;
                 }
 
-                // Verificar si el puerto de entrada activo sigue existiendo en el bus
-                if (this.options.targetMidiIn !== 'none') {
-                    const inExists = inActive && inputNames.includes(inActive);
-                    if (!inExists || !inActive) {
-                        needInReconnect = true;
+                // Verificar entradas activas frente a orígenes configurados
+                const desiredIns = this._resolveTargetSpecs(this.options.targetMidiIn, inputs);
+                if (desiredIns === 'none') {
+                    if (activeIns.length > 0) {
+                        this.processor.midiRouter.closeInput();
                     }
+                } else if (desiredIns.some(s => !activeIns.includes(s.name))) {
+                    needInReconnect = true;
                 }
 
                 if (needOutReconnect || needInReconnect) {
@@ -185,8 +225,13 @@ class LiveBridgeEngine {
             running: this.isRunning,
             hardware: {
                 activeOutput: this.processor.midiRouter.activeOutputName,
-                activeInput: this.processor.midiRouter.activeInputName
+                activeOutputs: this.processor.midiRouter.getActiveOutputNames(),
+                activeInput: this.processor.midiRouter.activeInputName,
+                activeInputs: this.processor.midiRouter.getActiveInputNames(),
+                inputChannels: this.processor.midiRouter.getInputChannelsSnapshot(),
+                outputChannels: this.processor.midiRouter.getOutputChannelsSnapshot()
             },
+            controlChannel: this.processor.controlChannel,
             virtualProxy: {
                 inPort: this.processor.virtualProxy.inPortName,
                 outPort: this.processor.virtualProxy.outPortName,

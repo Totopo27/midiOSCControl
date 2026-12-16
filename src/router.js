@@ -5,20 +5,150 @@
 const JZZ = require('jzz');
 
 const ALLOWED_ROUTING_TARGETS = new Set(['hardware', 'app_a', 'app_b', 'daw_virtual_proxy', 'osc']);
+const DEFAULT_CHANNEL_CONFIG = Object.freeze({ mode: 'all', channel: null });
+const CHANNEL_SUFFIX_RE = /^(?:[1-9]|1[0-6]|all|on|omni|off|mute|todos_on|todos_off|\*)$/i;
 
 function sanitizeTerminal(val) {
     return String(val ?? '').replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
 }
 
+function normalizeChannelConfig(spec) {
+    if (spec === undefined || spec === null || spec === '') {
+        return { mode: 'all', channel: null };
+    }
+    if (typeof spec === 'object' && !Array.isArray(spec)) {
+        const mode = String(spec.mode || '').trim().toLowerCase();
+        if (mode === 'all' || mode === 'omni' || mode === 'on' || mode === 'todos_on' || mode === '*') {
+            return { mode: 'all', channel: null };
+        }
+        if (mode === 'off' || mode === 'mute' || mode === 'none' || mode === 'todos_off') {
+            return { mode: 'off', channel: null };
+        }
+        if (mode === 'channel') {
+            const ch = typeof spec.channel === 'number'
+                ? spec.channel
+                : (typeof spec.channel === 'string' && /^\d+$/.test(spec.channel.trim())
+                    ? parseInt(spec.channel.trim(), 10)
+                    : NaN);
+            if (Number.isInteger(ch) && ch >= 1 && ch <= 16) {
+                return { mode: 'channel', channel: ch };
+            }
+            throw new Error(`Configuración de canal MIDI inválida: ${JSON.stringify(spec)}`);
+        }
+        if (mode === '') {
+            return normalizeChannelConfig(spec.channel);
+        }
+        throw new Error(`Configuración de canal MIDI inválida: ${JSON.stringify(spec)}`);
+    }
+    if (typeof spec === 'number') {
+        if (Number.isInteger(spec) && spec >= 1 && spec <= 16) {
+            return { mode: 'channel', channel: spec };
+        }
+        throw new Error(`Canal MIDI fuera de rango (1-16): ${spec}`);
+    }
+    if (typeof spec === 'string') {
+        const raw = spec.trim().toLowerCase();
+        if (raw === '' || raw === 'all' || raw === 'on' || raw === 'omni' || raw === 'todos_on' || raw === '*') {
+            return { mode: 'all', channel: null };
+        }
+        if (raw === 'off' || raw === 'mute' || raw === 'none' || raw === 'todos_off') {
+            return { mode: 'off', channel: null };
+        }
+        if (/^\d+$/.test(raw)) {
+            const ch = parseInt(raw, 10);
+            if (ch >= 1 && ch <= 16) {
+                return { mode: 'channel', channel: ch };
+            }
+        }
+    }
+    throw new Error(`Configuración de canal MIDI inválida: "${sanitizeTerminal(spec)}"`);
+}
+
+function parsePortSpec(raw, options = {}) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return null;
+
+    const knownNames = options.knownNames instanceof Set
+        ? options.knownNames
+        : (Array.isArray(options.knownNames) ? new Set(options.knownNames) : null);
+
+    if (knownNames && knownNames.has(trimmed)) {
+        return { device: trimmed, channel: 'all', explicitChannel: false, raw: trimmed };
+    }
+
+    const colonIdx = trimmed.lastIndexOf(':');
+    if (colonIdx > 0) {
+        const suffix = trimmed.slice(colonIdx + 1).trim();
+        if (CHANNEL_SUFFIX_RE.test(suffix)) {
+            const devPart = trimmed.slice(0, colonIdx).trim();
+            if (devPart) {
+                const cfg = normalizeChannelConfig(suffix);
+                return {
+                    device: devPart,
+                    channel: cfg.mode === 'channel' ? cfg.channel : cfg.mode,
+                    explicitChannel: true,
+                    raw: trimmed
+                };
+            }
+        }
+    }
+
+    return { device: trimmed, channel: 'all', explicitChannel: false, raw: trimmed };
+}
+
+function splitUnescapedCommas(str) {
+    const result = [];
+    let current = '';
+    for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (ch === '\\' && i + 1 < str.length && (str[i + 1] === ',' || str[i + 1] === '\\')) {
+            current += str[++i];
+        } else if (ch === ',') {
+            result.push(current);
+            current = '';
+        } else {
+            current += ch;
+        }
+    }
+    result.push(current);
+    return result;
+}
+
+function collectPortSpecs(rawValue, targetList) {
+    const tokens = splitUnescapedCommas(String(rawValue || '')).map(s => s.trim()).filter(Boolean);
+    if (tokens.length === 1) {
+        const lower = tokens[0].toLowerCase();
+        if (lower === 'none' || lower === 'off') {
+            return 'none';
+        }
+    }
+    for (const token of tokens) {
+        const lower = token.toLowerCase();
+        if (lower === 'none' || lower === 'off') {
+            continue;
+        }
+        const spec = parsePortSpec(token);
+        if (spec) targetList.push(spec);
+    }
+    return targetList;
+}
+
 class MidiRouter {
     constructor() {
         this.midi = null;
-        this.activeOutput = null;
-        this.activeOutputName = null;
+        this.activeOutputs = new Map(); // key: deviceName -> JZZ port instance
         this.activeInputs = new Map(); // key: deviceName -> JZZ port instance
+        this.inputChannels = new Map(); // key: deviceName -> { mode: 'channel'|'all'|'off', channel: 1..16|null }
+        this.outputChannels = new Map(); // key: deviceName -> { mode: 'channel'|'all'|'off', channel: 1..16|null }
+        this.activeNotesByOutput = new Map(); // key: deviceName -> Map<`${outCh0}_${note}`, timestamp>
         this.activeNotes = new Map(); // key: `${channel}_${note}` -> timestamp
         this.inputListeners = [];
         this._portOpQueue = Promise.resolve();
+        this._inGen = 0;
+        this._outGen = 0;
+        this._opSeq = 0;
+        this._inDisabledSeq = new Map();
+        this._outDisabledSeq = new Map();
 
         // Matriz de Ruteo Asimétrico y Prevención de Bucles (Inspirado en MIDI Split)
         // Permite configurar rutas con permisos direccionales independientes:
@@ -44,13 +174,149 @@ class MidiRouter {
         return Array.from(this.activeInputs.keys()).join(', ');
     }
 
+    get activeOutput() {
+        if (this.activeOutputs.size === 0) return null;
+        return this.activeOutputs.values().next().value;
+    }
+
+    get activeOutputName() {
+        if (this.activeOutputs.size === 0) return null;
+        if (this.activeOutputs.size === 1) return this.activeOutputs.keys().next().value;
+        return Array.from(this.activeOutputs.keys()).join(', ');
+    }
+
     getActiveInputNames() {
         return Array.from(this.activeInputs.keys());
+    }
+
+    getActiveOutputNames() {
+        return Array.from(this.activeOutputs.keys());
     }
 
     isInputActive(name) {
         if (!name) return false;
         return this.activeInputs.has(name);
+    }
+
+    isOutputActive(name) {
+        if (!name) return false;
+        return this.activeOutputs.has(name);
+    }
+
+    getInputChannelConfig(name) {
+        const cfg = name ? this.inputChannels.get(name) : null;
+        return cfg ? { ...cfg } : { ...DEFAULT_CHANNEL_CONFIG };
+    }
+
+    getOutputChannelConfig(name) {
+        const cfg = name ? this.outputChannels.get(name) : null;
+        return cfg ? { ...cfg } : { ...DEFAULT_CHANNEL_CONFIG };
+    }
+
+    getInputChannelsSnapshot() {
+        const snapshot = {};
+        for (const name of this.activeInputs.keys()) {
+            snapshot[name] = this.getInputChannelConfig(name);
+        }
+        return snapshot;
+    }
+
+    getOutputChannelsSnapshot() {
+        const snapshot = {};
+        for (const name of this.activeOutputs.keys()) {
+            snapshot[name] = this.getOutputChannelConfig(name);
+        }
+        return snapshot;
+    }
+
+    resolveOutputChannel(portName, requestedCh0) {
+        const cfg = this.outputChannels.get(portName) || DEFAULT_CHANNEL_CONFIG;
+        if (cfg.mode === 'off') return null;
+        if (cfg.mode === 'all') return requestedCh0;
+        return Math.max(0, Math.min(15, cfg.channel - 1));
+    }
+
+    _resolveTargetName(target, listFn, kindLabel) {
+        const available = this.midi ? listFn() : null;
+        const isObj = target && typeof target === 'object' && !Array.isArray(target);
+        const rawStr = (isObj && typeof target.raw === 'string') ? target.raw : null;
+        const devVal = isObj ? (target.device ?? target.name) : target;
+
+        if (available && rawStr && available.some(p => p.name === rawStr) && !available.some(p => p.name === devVal)) {
+            return rawStr;
+        }
+        if (typeof devVal === 'number' || (typeof devVal === 'string' && /^\d+$/.test(String(devVal).trim()))) {
+            const list = available || listFn();
+            const idx = parseInt(devVal, 10);
+            if (idx >= 0 && idx < list.length) {
+                return list[idx].name;
+            }
+            throw new Error(`Índice MIDI ${kindLabel} fuera de rango: ${idx} (disponibles: 0 a ${Math.max(0, list.length - 1)})`);
+        }
+        return devVal;
+    }
+
+    _resolvePortEntry(entry, listFn, kindLabel, explicitOptsChannel = undefined) {
+        const available = this.midi ? listFn() : null;
+        const isObj = entry && typeof entry === 'object' && !Array.isArray(entry);
+        const rawTarget = isObj ? (entry.device ?? entry.name) : entry;
+        const rawFull = (isObj && typeof entry.raw === 'string') ? entry.raw : null;
+        const channel = explicitOptsChannel !== undefined ? explicitOptsChannel : (isObj ? entry.channel : undefined);
+
+        if (available && rawFull && available.some(p => p.name === rawFull)) {
+            const devExists = typeof rawTarget === 'string' && available.some(p => p.name === rawTarget);
+            if (!devExists) {
+                const channel = (isObj && entry.explicitChannel) ? undefined : explicitOptsChannel;
+                return { name: rawFull, channel };
+            }
+        }
+
+        const name = this._resolveTargetName(rawTarget, listFn, kindLabel);
+        return { name, channel };
+    }
+
+    setInputChannel(target, channelSpec) {
+        const resolved = this._resolveTargetName(target, () => this.listInputs(), 'IN');
+        if (!resolved || typeof resolved !== 'string' || resolved.trim() === '') {
+            throw new Error('Dispositivo MIDI IN inválido.');
+        }
+        if (this.midi) {
+            const exists = this.activeInputs.has(resolved) || this.listInputs().some(p => p.name === resolved);
+            if (!exists) {
+                throw new Error(`Dispositivo MIDI IN no encontrado: "${sanitizeTerminal(resolved)}"`);
+            }
+        }
+        const cfg = normalizeChannelConfig(channelSpec);
+        this.inputChannels.set(resolved, cfg);
+        return { device: resolved, ...cfg };
+    }
+
+    async setOutputChannel(target, channelSpec) {
+        const callSeq = ++this._opSeq;
+        const callGen = this._outGen;
+        return this._enqueuePortOp(async () => {
+            if (!this.midi) await this.init();
+            const resolved = this._resolveTargetName(target, () => this.listOutputs(), 'OUT');
+            if (typeof resolved !== 'string' || resolved.trim() === '') {
+                throw new Error('Dispositivo MIDI OUT inválido.');
+            }
+            const exists = this.activeOutputs.has(resolved) || this.listOutputs().some(p => p.name === resolved);
+            if (!exists) {
+                throw new Error(`Dispositivo MIDI OUT no encontrado: "${sanitizeTerminal(resolved)}"`);
+            }
+            if (this._outGen !== callGen || (this._outDisabledSeq.get(resolved) || 0) > callSeq) {
+                return { device: resolved, cancelled: true, ...this.getOutputChannelConfig(resolved) };
+            }
+            const cfg = normalizeChannelConfig(channelSpec);
+            const prev = this.outputChannels.get(resolved);
+            const changed = !prev || prev.mode !== cfg.mode || prev.channel !== cfg.channel;
+            if (changed && this.activeOutputs.has(resolved)) {
+                this.panicOutput(resolved);
+                this._reconcileLogicalActiveNotes();
+            }
+            this.outputChannels.set(resolved, cfg);
+            return { device: resolved, ...cfg };
+        });
     }
 
     hasRouteTarget(target) {
@@ -122,19 +388,37 @@ class MidiRouter {
         return next;
     }
 
-    pruneDisconnectedOutput(availableOutputNames) {
-        if (!this.activeOutputName || !Array.isArray(availableOutputNames)) return null;
-        if (!availableOutputNames.includes(this.activeOutputName)) {
-            const staleName = this.activeOutputName;
-            if (this.activeOutput) {
-                try { this.activeOutput.close(); } catch (_) {}
+    _reconcileLogicalActiveNotes() {
+        let hasAnyPortNotes = false;
+        for (const portNotes of this.activeNotesByOutput.values()) {
+            if (portNotes && portNotes.size > 0) {
+                hasAnyPortNotes = true;
+                break;
             }
-            this.activeOutput = null;
-            this.activeOutputName = null;
-            this.activeNotes.clear();
-            return staleName;
         }
-        return null;
+        if (!hasAnyPortNotes) {
+            this.activeNotes.clear();
+        }
+    }
+
+    pruneDisconnectedOutput(availableOutputNames) {
+        const pruned = this.pruneDisconnectedOutputs(availableOutputNames);
+        return pruned.length > 0 ? pruned[0] : null;
+    }
+
+    pruneDisconnectedOutputs(availableOutputNames) {
+        if (!Array.isArray(availableOutputNames)) return [];
+        const pruned = [];
+        for (const [name, port] of Array.from(this.activeOutputs.entries())) {
+            if (!availableOutputNames.includes(name)) {
+                try { port.close(); } catch (_) {}
+                this.activeOutputs.delete(name);
+                this.activeNotesByOutput.delete(name);
+                pruned.push(name);
+            }
+        }
+        this._reconcileLogicalActiveNotes();
+        return pruned;
     }
 
     pruneDisconnectedInputs(availableInputNames) {
@@ -194,154 +478,222 @@ class MidiRouter {
         }
     }
 
-    async openInput(target, options = { replace: true }) {
-        return this._enqueuePortOp(async () => {
-            if (!this.midi) await this.init();
+    _closeOneInputUnlocked(name) {
+        if (this.activeInputs.has(name)) {
+            const port = this.activeInputs.get(name);
+            try { port.close(); } catch (_) {}
+            this.activeInputs.delete(name);
+        }
+        this.inputChannels.delete(name);
+    }
 
-            if (target === undefined || target === null || target === '' || target === 'none' || target === 'off' || target === false) {
-                return this.closeInput();
-            }
+    _closeAllInputsUnlocked() {
+        for (const [, port] of Array.from(this.activeInputs.entries())) {
+            try { port.close(); } catch (_) {}
+        }
+        this.activeInputs.clear();
+        this.inputChannels.clear();
+        return { status: 'disconnected', name: null, activeInputs: [] };
+    }
 
-            let resolvedTarget = target;
-            const inputs = this.listInputs();
-            if (typeof target === 'number' || (typeof target === 'string' && /^\d+$/.test(String(target).trim()))) {
-                const idx = parseInt(target, 10);
-                if (idx >= 0 && idx < inputs.length) {
-                    resolvedTarget = inputs[idx].name;
-                } else {
-                    throw new Error(`Índice MIDI IN fuera de rango: ${idx} (disponibles: 0 a ${Math.max(0, inputs.length - 1)})`);
-                }
-            }
+    async _openInputUnlocked(target, options = { replace: true }) {
+        if (!this.midi) await this.init();
+        const opts = options || { replace: true };
+        const shouldReplace = opts.replace !== false;
+        const callSeq = opts._callSeq !== undefined ? opts._callSeq : ++this._opSeq;
+        const callGen = opts._callGen !== undefined ? opts._callGen : this._inGen;
 
-            // Si ya está abierto exactamente este puerto
-            if (this.activeInputs.has(resolvedTarget)) {
-                if (options.replace && this.activeInputs.size > 1) {
-                    for (const [name, p] of this.activeInputs.entries()) {
-                        if (name !== resolvedTarget) {
-                            try { p.close(); } catch (_) {}
-                            this.activeInputs.delete(name);
-                        }
+        if (this._inGen !== callGen) {
+            return {
+                status: 'cancelled',
+                name: null,
+                activeInputs: this.getActiveInputNames()
+            };
+        }
+
+        if (target === undefined || target === null || target === '' || target === 'none' || target === 'off' || target === false) {
+            return shouldReplace ? this._closeAllInputsUnlocked() : {
+                status: this.activeInputs.size > 0 ? 'connected' : 'disconnected',
+                name: this.activeInputName,
+                activeInputs: this.getActiveInputNames()
+            };
+        }
+
+        const { name: resolvedTarget, channel: resolvedCh } = this._resolvePortEntry(target, () => this.listInputs(), 'IN', opts.channel);
+        if ((this._inDisabledSeq.get(resolvedTarget) || 0) > callSeq) {
+            return {
+                status: 'cancelled',
+                name: null,
+                activeInputs: this.getActiveInputNames()
+            };
+        }
+
+        if (this.activeInputs.has(resolvedTarget)) {
+            if (shouldReplace && this.activeInputs.size > 1) {
+                for (const name of Array.from(this.activeInputs.keys())) {
+                    if (name !== resolvedTarget) {
+                        this._closeOneInputUnlocked(name);
                     }
                 }
-                return {
-                    status: 'connected',
-                    name: resolvedTarget,
-                    activeInputs: this.getActiveInputNames()
-                };
             }
-
-            // Si se solicita reemplazar (modo legacy de puerto único exclusivo)
-            if (options.replace) {
-                this.closeInput();
+            if (resolvedCh !== undefined) {
+                this.inputChannels.set(resolvedTarget, normalizeChannelConfig(resolvedCh));
+            } else if (!this.inputChannels.has(resolvedTarget)) {
+                this.inputChannels.set(resolvedTarget, { ...DEFAULT_CHANNEL_CONFIG });
             }
+            return {
+                status: 'connected',
+                name: resolvedTarget,
+                activeInputs: this.getActiveInputNames(),
+                channelConfig: this.getInputChannelConfig(resolvedTarget)
+            };
+        }
 
-            return new Promise((resolve, reject) => {
-                const port = this.midi.openMidiIn(resolvedTarget);
-                port.and(() => {
-                    const portName = port.name();
-                    this.activeInputs.set(portName, port);
+        if (shouldReplace) {
+            this._closeAllInputsUnlocked();
+        }
 
-                    port.connect((msg) => {
-                        if (!msg || msg.length === 0) return;
+        const gen = this._inGen;
 
-                        const statusByte = msg[0];
-                        const isSystem = statusByte >= 0xF0;
-                        const channel = isSystem ? null : (statusByte & 0x0F) + 1;
-                        const command = statusByte >> 4;
-                        const data1 = msg[1];
-                        const data2 = msg[2] !== undefined ? msg[2] : 0;
-
-                        let eventName = 'raw';
-                        let description = `Raw 0x${statusByte.toString(16).toUpperCase()}`;
-                        let controller = undefined;
-                        let value = undefined;
-                        let pitchBendValue = undefined;
-
-                        if (isSystem) {
-                            eventName = statusByte === 0xF0 ? 'sysex' : 'realtime';
-                            description = `${eventName.toUpperCase()} 0x${statusByte.toString(16).toUpperCase()}`;
-                        } else if (command === 0x9) {
-                            eventName = data2 > 0 ? 'noteon' : 'noteoff';
-                            description = `${eventName.toUpperCase()} ${data1}`;
-                        } else if (command === 0x8) {
-                            eventName = 'noteoff';
-                            description = `NOTEOFF ${data1}`;
-                        } else if (command === 0xB) {
-                            eventName = 'cc';
-                            description = `Control Change ${data1}`;
-                            controller = data1;
-                            value = data2;
-                        } else if (command === 0xC) {
-                            eventName = 'program_change';
-                            description = `Program change ${data1}`;
-                        } else if (command === 0xE) {
-                            eventName = 'pitchbend';
-                            pitchBendValue = (data1 & 0x7F) | ((data2 & 0x7F) << 7);
-                            description = `Pitchbend ${pitchBendValue}`;
-                        }
-
-                        const hexBytes = Array.from(msg)
-                            .map(b => b.toString(16).padStart(2, '0').toUpperCase())
-                            .join(' ');
-
-                        const parsed = {
-                            type: 'midi_hardware_in',
-                            source_route: 'hardware',
-                            dir: 'in',
-                            event: eventName,
-                            description: description,
-                            channel: channel,
-                            note: data1,
-                            velocity: data2,
-                            hex: hexBytes,
-                            rawBytes: Array.from(msg),
-                            source: portName,
-                            timestamp: Date.now()
-                        };
-                        if (controller !== undefined) parsed.controller = controller;
-                        if (value !== undefined) parsed.value = value;
-                        if (pitchBendValue !== undefined) parsed.pitchBendValue = pitchBendValue;
-
-                        for (const cb of this.inputListeners) {
-                            try { cb(parsed); } catch (e) {}
-                        }
-                    });
-
+        return new Promise((resolve, reject) => {
+            const port = this.midi.openMidiIn(resolvedTarget);
+            port.and(() => {
+                const portName = port.name();
+                const disabledTargetSeq = this._inDisabledSeq.get(resolvedTarget) || 0;
+                const disabledNameSeq = this._inDisabledSeq.get(portName) || 0;
+                if (this._inGen !== gen || disabledTargetSeq > callSeq || disabledNameSeq > callSeq) {
+                    try { port.close(); } catch (_) {}
                     resolve({
-                        status: 'connected',
-                        name: portName,
+                        status: 'cancelled',
+                        name: null,
                         activeInputs: this.getActiveInputNames()
                     });
+                    return;
+                }
+
+                this.activeInputs.set(portName, port);
+                if (resolvedCh !== undefined) {
+                    this.inputChannels.set(portName, normalizeChannelConfig(resolvedCh));
+                } else if (!this.inputChannels.has(portName)) {
+                    this.inputChannels.set(portName, { ...DEFAULT_CHANNEL_CONFIG });
+                }
+
+                port.connect((msg) => {
+                    if (!msg || msg.length === 0) return;
+
+                    const statusByte = msg[0];
+                    const isSystem = statusByte >= 0xF0;
+                    const channel = isSystem ? null : (statusByte & 0x0F) + 1;
+
+                    if (channel !== null) {
+                        const chCfg = this.inputChannels.get(portName) || DEFAULT_CHANNEL_CONFIG;
+                        if (chCfg.mode === 'off') return;
+                        if (chCfg.mode === 'channel' && channel !== chCfg.channel) return;
+                    }
+
+                    const command = statusByte >> 4;
+                    const data1 = msg[1];
+                    const data2 = msg[2] !== undefined ? msg[2] : 0;
+
+                    let eventName = 'raw';
+                    let description = `Raw 0x${statusByte.toString(16).toUpperCase()}`;
+                    let controller = undefined;
+                    let value = undefined;
+                    let pitchBendValue = undefined;
+
+                    if (isSystem) {
+                        eventName = statusByte === 0xF0 ? 'sysex' : 'realtime';
+                        description = `${eventName.toUpperCase()} 0x${statusByte.toString(16).toUpperCase()}`;
+                    } else if (command === 0x9) {
+                        eventName = data2 > 0 ? 'noteon' : 'noteoff';
+                        description = `${eventName.toUpperCase()} ${data1}`;
+                    } else if (command === 0x8) {
+                        eventName = 'noteoff';
+                        description = `NOTEOFF ${data1}`;
+                    } else if (command === 0xB) {
+                        eventName = 'cc';
+                        description = `Control Change ${data1}`;
+                        controller = data1;
+                        value = data2;
+                    } else if (command === 0xC) {
+                        eventName = 'program_change';
+                        description = `Program change ${data1}`;
+                    } else if (command === 0xE) {
+                        eventName = 'pitchbend';
+                        pitchBendValue = (data1 & 0x7F) | ((data2 & 0x7F) << 7);
+                        description = `Pitchbend ${pitchBendValue}`;
+                    }
+
+                    const hexBytes = Array.from(msg)
+                        .map(b => b.toString(16).padStart(2, '0').toUpperCase())
+                        .join(' ');
+
+                    const parsed = {
+                        type: 'midi_hardware_in',
+                        source_route: 'hardware',
+                        dir: 'in',
+                        event: eventName,
+                        description: description,
+                        channel: channel,
+                        note: data1,
+                        velocity: data2,
+                        hex: hexBytes,
+                        rawBytes: Array.from(msg),
+                        source: portName,
+                        timestamp: Date.now()
+                    };
+                    if (controller !== undefined) parsed.controller = controller;
+                    if (value !== undefined) parsed.value = value;
+                    if (pitchBendValue !== undefined) parsed.pitchBendValue = pitchBendValue;
+
+                    for (const cb of this.inputListeners) {
+                        try { cb(parsed); } catch (e) {}
+                    }
                 });
 
-                port.or(() => {
-                    reject(new Error(`No se pudo abrir puerto MIDI IN "${target}" (posiblemente ocupado por otra app)`));
+                resolve({
+                    status: 'connected',
+                    name: portName,
+                    activeInputs: this.getActiveInputNames(),
+                    channelConfig: this.getInputChannelConfig(portName)
                 });
+            });
+
+            port.or(() => {
+                reject(new Error(`No se pudo abrir puerto MIDI IN "${resolvedTarget}" (posiblemente ocupado por otra app)`));
             });
         });
     }
 
-    async enableInput(target) {
-        return this.openInput(target, { replace: false });
+    async openInput(target, options = { replace: true }) {
+        const callSeq = ++this._opSeq;
+        const callGen = this._inGen;
+        const opts = { ...(options || { replace: true }), _callSeq: callSeq, _callGen: callGen };
+        return this._enqueuePortOp(() => this._openInputUnlocked(target, opts));
+    }
+
+    async enableInput(target, options = {}) {
+        return this.openInput(target, { ...options, replace: false });
     }
 
     disableInput(target) {
-        if (!target || target === 'all' || target === 'none') {
+        if (target === undefined || target === null || target === '' || target === 'all' || target === 'none') {
             return this.closeInput();
         }
         let resolvedTarget = target;
-        const inputs = this.listInputs();
-        if (typeof target === 'number' || (typeof target === 'string' && /^\d+$/.test(String(target).trim()))) {
-            const idx = parseInt(target, 10);
-            if (idx >= 0 && idx < inputs.length) {
-                resolvedTarget = inputs[idx].name;
-            }
+        if (this.midi) {
+            try {
+                resolvedTarget = this._resolveTargetName(target, () => this.listInputs(), 'IN');
+            } catch (_) {}
         }
-        if (this.activeInputs.has(resolvedTarget)) {
-            const port = this.activeInputs.get(resolvedTarget);
-            try { port.close(); } catch (_) {}
-            this.activeInputs.delete(resolvedTarget);
+        const seq = ++this._opSeq;
+        if (typeof resolvedTarget === 'string' && resolvedTarget) {
+            this._inDisabledSeq.set(resolvedTarget, seq);
         }
+        if (typeof target === 'string' && target && target !== resolvedTarget) {
+            this._inDisabledSeq.set(target, seq);
+        }
+        this._closeOneInputUnlocked(resolvedTarget);
         return {
             status: this.activeInputs.size > 0 ? 'connected' : 'disconnected',
             name: this.activeInputName,
@@ -350,116 +702,324 @@ class MidiRouter {
     }
 
     closeInput(target = null) {
-        if (target && target !== 'all' && target !== 'none') {
+        if (target !== null && target !== undefined && target !== '' && target !== 'all' && target !== 'none') {
             return this.disableInput(target);
         }
-        for (const [name, port] of this.activeInputs.entries()) {
-            try { port.close(); } catch (_) {}
-        }
-        this.activeInputs.clear();
-        return { status: 'disconnected', name: null, activeInputs: [] };
+        this._inGen++;
+        return this._closeAllInputsUnlocked();
     }
 
     async setActiveInputs(targets) {
-        if (!this.midi) await this.init();
-        if (!Array.isArray(targets) || targets.length === 0) {
-            return this.closeInput();
-        }
-
-        const targetSet = new Set();
-        const available = this.listInputs();
-        for (const t of targets) {
-            if (typeof t === 'number' || (typeof t === 'string' && /^\d+$/.test(String(t).trim()))) {
-                const idx = parseInt(t, 10);
-                if (idx >= 0 && idx < available.length) targetSet.add(available[idx].name);
-            } else if (typeof t === 'string' && t !== 'none' && t !== '') {
-                targetSet.add(t);
+        const callSeq = ++this._opSeq;
+        const callGen = this._inGen;
+        return this._enqueuePortOp(async () => {
+            if (this._inGen !== callGen) {
+                return {
+                    status: 'cancelled',
+                    name: null,
+                    activeInputs: this.getActiveInputNames()
+                };
             }
-        }
-
-        // Cerrar los que no están en targetSet
-        for (const [name, port] of this.activeInputs.entries()) {
-            if (!targetSet.has(name)) {
-                try { port.close(); } catch (_) {}
-                this.activeInputs.delete(name);
+            if (!this.midi) await this.init();
+            if (!Array.isArray(targets) || targets.length === 0) {
+                return this._closeAllInputsUnlocked();
             }
-        }
 
-        // Habilitar los que faltan
-        for (const name of targetSet) {
-            if (!this.activeInputs.has(name)) {
+            const resolvedEntries = new Map();
+            for (const entry of targets) {
+                const isObj = entry && typeof entry === 'object' && !Array.isArray(entry);
+                const rawTarget = isObj ? (entry.device ?? entry.name) : entry;
+                if (rawTarget === undefined || rawTarget === null || rawTarget === '' || rawTarget === 'none' || rawTarget === 'off') {
+                    continue;
+                }
                 try {
-                    await this.enableInput(name);
+                    const resolved = this._resolvePortEntry(entry, () => this.listInputs(), 'IN');
+                    if (resolved.name && resolved.name !== 'none' && resolved.name !== 'off') {
+                        resolvedEntries.set(resolved.name, resolved.channel);
+                    }
+                } catch (e) {
+                    console.warn(`[ROUTER] Entrada MIDI omitida: ${sanitizeTerminal(e.message)}`);
+                }
+            }
+
+            for (const name of Array.from(this.activeInputs.keys())) {
+                if (!resolvedEntries.has(name)) {
+                    this._closeOneInputUnlocked(name);
+                }
+            }
+
+            for (const [name, channel] of resolvedEntries.entries()) {
+                try {
+                    await this._openInputUnlocked(
+                        name,
+                        channel !== undefined
+                            ? { replace: false, channel, _callSeq: callSeq, _callGen: callGen }
+                            : { replace: false, _callSeq: callSeq, _callGen: callGen }
+                    );
                 } catch (e) {
                     console.warn(`[ROUTER] Error al habilitar entrada "${sanitizeTerminal(name)}": ${sanitizeTerminal(e.message)}`);
                 }
             }
-        }
 
-        return {
-            status: this.activeInputs.size > 0 ? 'connected' : 'disconnected',
-            name: this.activeInputName,
-            activeInputs: this.getActiveInputNames()
-        };
+            return {
+                status: this.activeInputs.size > 0 ? 'connected' : 'disconnected',
+                name: this.activeInputName,
+                activeInputs: this.getActiveInputNames()
+            };
+        });
     }
 
-    async openOutput(target) {
-        return this._enqueuePortOp(async () => {
-            if (!this.midi) await this.init();
+    _closeOneOutputUnlocked(name) {
+        if (this.activeOutputs.has(name)) {
+            this.panicOutput(name);
+            const port = this.activeOutputs.get(name);
+            try { port.close(); } catch (_) {}
+            this.activeOutputs.delete(name);
+            this.activeNotesByOutput.delete(name);
+        }
+        this.outputChannels.delete(name);
+        this._reconcileLogicalActiveNotes();
+    }
 
-            if (this.activeOutput) {
-                await this.panic();
-                try { this.activeOutput.close(); } catch (_) {}
-                this.activeOutput = null;
-                this.activeOutputName = null;
-            }
+    _closeAllOutputsUnlocked() {
+        for (const [name, port] of Array.from(this.activeOutputs.entries())) {
+            this.panicOutput(name);
+            try { port.close(); } catch (_) {}
+        }
+        this.activeOutputs.clear();
+        this.activeNotesByOutput.clear();
+        this.outputChannels.clear();
+        this.activeNotes.clear();
+        return { status: 'disconnected', name: null, activeOutputs: [] };
+    }
 
-            if (target === undefined || target === null || target === '' || target === 'none' || target === 'off' || target === false) {
-                return { status: 'disconnected', name: null };
-            }
+    async _openOutputUnlocked(target, options = { replace: true }) {
+        if (!this.midi) await this.init();
+        const opts = options || { replace: true };
+        const shouldReplace = opts.replace !== false;
+        const callSeq = opts._callSeq !== undefined ? opts._callSeq : ++this._opSeq;
+        const callGen = opts._callGen !== undefined ? opts._callGen : this._outGen;
 
-            let resolvedTarget = target;
-            const outputs = this.listOutputs();
-            if (typeof target === 'number' || (typeof target === 'string' && /^\d+$/.test(String(target).trim()))) {
-                const idx = parseInt(target, 10);
-                if (idx >= 0 && idx < outputs.length) {
-                    resolvedTarget = outputs[idx].name;
-                } else {
-                    throw new Error(`Índice MIDI OUT fuera de rango: ${idx} (disponibles: 0 a ${Math.max(0, outputs.length - 1)})`);
+        if (this._outGen !== callGen) {
+            return {
+                status: 'cancelled',
+                name: null,
+                activeOutputs: this.getActiveOutputNames()
+            };
+        }
+
+        if (target === undefined || target === null || target === '' || target === 'none' || target === 'off' || target === false) {
+            return shouldReplace ? this._closeAllOutputsUnlocked() : {
+                status: this.activeOutputs.size > 0 ? 'connected' : 'disconnected',
+                name: this.activeOutputName,
+                activeOutputs: this.getActiveOutputNames()
+            };
+        }
+
+        const { name: resolvedTarget, channel: resolvedCh } = this._resolvePortEntry(target, () => this.listOutputs(), 'OUT', opts.channel);
+        if ((this._outDisabledSeq.get(resolvedTarget) || 0) > callSeq) {
+            return {
+                status: 'cancelled',
+                name: null,
+                activeOutputs: this.getActiveOutputNames()
+            };
+        }
+
+        if (this.activeOutputs.has(resolvedTarget)) {
+            if (shouldReplace && this.activeOutputs.size > 1) {
+                for (const name of Array.from(this.activeOutputs.keys())) {
+                    if (name !== resolvedTarget) {
+                        this._closeOneOutputUnlocked(name);
+                    }
                 }
             }
+            if (resolvedCh !== undefined) {
+                const cfg = normalizeChannelConfig(resolvedCh);
+                const prev = this.outputChannels.get(resolvedTarget);
+                const changed = !prev || prev.mode !== cfg.mode || prev.channel !== cfg.channel;
+                if (changed) {
+                    this.panicOutput(resolvedTarget);
+                    this._reconcileLogicalActiveNotes();
+                }
+                this.outputChannels.set(resolvedTarget, cfg);
+            } else if (!this.outputChannels.has(resolvedTarget)) {
+                this.outputChannels.set(resolvedTarget, { ...DEFAULT_CHANNEL_CONFIG });
+            }
+            return {
+                status: 'connected',
+                name: resolvedTarget,
+                activeOutputs: this.getActiveOutputNames(),
+                channelConfig: this.getOutputChannelConfig(resolvedTarget)
+            };
+        }
 
-            return new Promise((resolve, reject) => {
-                const port = this.midi.openMidiOut(resolvedTarget);
-                port.and(() => {
-                    this.activeOutput = port;
-                    this.activeOutputName = port.name();
+        if (shouldReplace && this.activeOutputs.size > 0) {
+            this._closeAllOutputsUnlocked();
+        }
+
+        const gen = this._outGen;
+
+        return new Promise((resolve, reject) => {
+            const port = this.midi.openMidiOut(resolvedTarget);
+            port.and(() => {
+                const portName = port.name();
+                const disabledTargetSeq = this._outDisabledSeq.get(resolvedTarget) || 0;
+                const disabledNameSeq = this._outDisabledSeq.get(portName) || 0;
+                if (this._outGen !== gen || disabledTargetSeq > callSeq || disabledNameSeq > callSeq) {
+                    try { port.close(); } catch (_) {}
                     resolve({
-                        status: 'connected',
-                        name: this.activeOutputName
+                        status: 'cancelled',
+                        name: null,
+                        activeOutputs: this.getActiveOutputNames()
                     });
-                });
+                    return;
+                }
 
-                port.or(() => {
-                    reject(new Error(`No se pudo abrir puerto MIDI OUT "${resolvedTarget}" (posiblemente ocupado por otra app)`));
+                this.activeOutputs.set(portName, port);
+                if (!this.activeNotesByOutput.has(portName)) {
+                    this.activeNotesByOutput.set(portName, new Map());
+                }
+                if (resolvedCh !== undefined) {
+                    this.outputChannels.set(portName, normalizeChannelConfig(resolvedCh));
+                } else if (!this.outputChannels.has(portName)) {
+                    this.outputChannels.set(portName, { ...DEFAULT_CHANNEL_CONFIG });
+                }
+
+                resolve({
+                    status: 'connected',
+                    name: portName,
+                    activeOutputs: this.getActiveOutputNames(),
+                    channelConfig: this.getOutputChannelConfig(portName)
                 });
+            });
+
+            port.or(() => {
+                reject(new Error(`No se pudo abrir puerto MIDI OUT "${resolvedTarget}" (posiblemente ocupado por otra app)`));
             });
         });
     }
 
-    closeOutput() {
-        if (this.activeOutput) {
-            try { this.panic(); } catch (_) {}
-            try { this.activeOutput.close(); } catch (_) {}
-            this.activeOutput = null;
-            this.activeOutputName = null;
+    async openOutput(target, options = { replace: true }) {
+        const callSeq = ++this._opSeq;
+        const callGen = this._outGen;
+        const opts = { ...(options || { replace: true }), _callSeq: callSeq, _callGen: callGen };
+        return this._enqueuePortOp(() => this._openOutputUnlocked(target, opts));
+    }
+
+    async enableOutput(target, options = {}) {
+        return this.openOutput(target, { ...options, replace: false });
+    }
+
+    disableOutput(target) {
+        if (target === undefined || target === null || target === '' || target === 'all' || target === 'none') {
+            return this.closeOutput();
         }
-        return { status: 'disconnected', name: null };
+        let resolvedTarget = target;
+        if (this.midi) {
+            try {
+                resolvedTarget = this._resolveTargetName(target, () => this.listOutputs(), 'OUT');
+            } catch (_) {}
+        }
+        const seq = ++this._opSeq;
+        if (typeof resolvedTarget === 'string' && resolvedTarget) {
+            this._outDisabledSeq.set(resolvedTarget, seq);
+        }
+        if (typeof target === 'string' && target && target !== resolvedTarget) {
+            this._outDisabledSeq.set(target, seq);
+        }
+        this._closeOneOutputUnlocked(resolvedTarget);
+        return {
+            status: this.activeOutputs.size > 0 ? 'connected' : 'disconnected',
+            name: this.activeOutputName,
+            activeOutputs: this.getActiveOutputNames()
+        };
+    }
+
+    closeOutput(target = null) {
+        if (target !== null && target !== undefined && target !== '' && target !== 'all' && target !== 'none') {
+            return this.disableOutput(target);
+        }
+        this._outGen++;
+        return this._closeAllOutputsUnlocked();
+    }
+
+    async setActiveOutputs(targets) {
+        const callSeq = ++this._opSeq;
+        const callGen = this._outGen;
+        return this._enqueuePortOp(async () => {
+            if (this._outGen !== callGen) {
+                return {
+                    status: 'cancelled',
+                    name: null,
+                    activeOutputs: this.getActiveOutputNames()
+                };
+            }
+            if (!this.midi) await this.init();
+            if (!Array.isArray(targets) || targets.length === 0) {
+                return this._closeAllOutputsUnlocked();
+            }
+
+            const resolvedEntries = new Map();
+            for (const entry of targets) {
+                const isObj = entry && typeof entry === 'object' && !Array.isArray(entry);
+                const rawTarget = isObj ? (entry.device ?? entry.name) : entry;
+                if (rawTarget === undefined || rawTarget === null || rawTarget === '' || rawTarget === 'none' || rawTarget === 'off') {
+                    continue;
+                }
+                try {
+                    const resolved = this._resolvePortEntry(entry, () => this.listOutputs(), 'OUT');
+                    if (resolved.name && resolved.name !== 'none' && resolved.name !== 'off') {
+                        resolvedEntries.set(resolved.name, resolved.channel);
+                    }
+                } catch (e) {
+                    console.warn(`[ROUTER] Salida MIDI omitida: ${sanitizeTerminal(e.message)}`);
+                }
+            }
+
+            for (const name of Array.from(this.activeOutputs.keys())) {
+                if (!resolvedEntries.has(name)) {
+                    this._closeOneOutputUnlocked(name);
+                }
+            }
+
+            for (const [name, channel] of resolvedEntries.entries()) {
+                try {
+                    await this._openOutputUnlocked(
+                        name,
+                        channel !== undefined
+                            ? { replace: false, channel, _callSeq: callSeq, _callGen: callGen }
+                            : { replace: false, _callSeq: callSeq, _callGen: callGen }
+                    );
+                } catch (e) {
+                    console.warn(`[ROUTER] Error al habilitar salida "${sanitizeTerminal(name)}": ${sanitizeTerminal(e.message)}`);
+                }
+            }
+
+            return {
+                status: this.activeOutputs.size > 0 ? 'connected' : 'disconnected',
+                name: this.activeOutputName,
+                activeOutputs: this.getActiveOutputNames()
+            };
+        });
+    }
+
+    _forEachActiveOutputTarget(requestedCh0, callback) {
+        if (this.activeOutputs.size === 0) {
+            throw new Error('No hay puerto MIDI OUT abierto.');
+        }
+        const sentTargets = [];
+        for (const [portName, port] of this.activeOutputs.entries()) {
+            const outCh = this.resolveOutputChannel(portName, requestedCh0);
+            if (outCh === null) continue;
+            callback(portName, port, outCh);
+            sentTargets.push({ name: portName, channel: outCh + 1 });
+        }
+        return sentTargets;
     }
 
     sendNoteOn(channel, note, velocity = 127) {
-        if (!this.activeOutput) throw new Error('No hay puerto MIDI OUT abierto.');
-        
+        if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
+
         const rawCh = parseInt(channel, 10);
         const rawNote = parseInt(note, 10);
         const rawVel = parseInt(velocity, 10);
@@ -475,23 +1035,33 @@ class MidiRouter {
             return this.sendNoteOff(ch, n);
         }
 
-        const noteKey = `${ch}_${n}`;
-        this.activeNotes.set(noteKey, Date.now());
+        const now = Date.now();
+        const targets = this._forEachActiveOutputTarget(ch, (portName, port, outCh) => {
+            let portNotes = this.activeNotesByOutput.get(portName);
+            if (!portNotes) {
+                portNotes = new Map();
+                this.activeNotesByOutput.set(portName, portNotes);
+            }
+            portNotes.set(`${outCh}_${n}`, now);
+            port.noteOn(outCh, n, vel);
+        });
 
-        // JZZ noteOn: channel (0-15), note (0-127), velocity (0-127)
-        this.activeOutput.noteOn(ch, n, vel);
+        if (targets.length > 0) {
+            this.activeNotes.set(`${ch}_${n}`, now);
+        }
 
         return {
             event: 'noteon',
             channel: ch + 1, // Exponer a usuario 1-16
             note: n,
             velocity: vel,
-            timestamp: Date.now()
+            targets,
+            timestamp: now
         };
     }
 
     sendNoteOff(channel, note) {
-        if (!this.activeOutput) throw new Error('No hay puerto MIDI OUT abierto.');
+        if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
 
         const rawCh = parseInt(channel, 10);
         const rawNote = parseInt(note, 10);
@@ -502,23 +1072,27 @@ class MidiRouter {
         const ch = Math.max(0, Math.min(15, rawCh));
         const n = Math.max(0, Math.min(127, rawNote));
 
-        const noteKey = `${ch}_${n}`;
-        this.activeNotes.delete(noteKey);
-
-        // JZZ noteOff: channel (0-15), note (0-127)
-        this.activeOutput.noteOff(ch, n);
+        this.activeNotes.delete(`${ch}_${n}`);
+        const targets = this._forEachActiveOutputTarget(ch, (portName, port, outCh) => {
+            const portNotes = this.activeNotesByOutput.get(portName);
+            if (portNotes) {
+                portNotes.delete(`${outCh}_${n}`);
+            }
+            port.noteOff(outCh, n);
+        });
 
         return {
             event: 'noteoff',
             channel: ch + 1, // Exponer a usuario 1-16
             note: n,
             velocity: 0,
+            targets,
             timestamp: Date.now()
         };
     }
 
     sendCC(channel, control, value) {
-        if (!this.activeOutput) throw new Error('No hay puerto MIDI OUT abierto.');
+        if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
 
         const rawCh = parseInt(channel, 10);
         const rawCtrl = parseInt(control, 10);
@@ -531,19 +1105,22 @@ class MidiRouter {
         const ctrl = Math.max(0, Math.min(127, rawCtrl));
         const val = Math.max(0, Math.min(127, rawVal));
 
-        this.activeOutput.control(ch, ctrl, val);
+        const targets = this._forEachActiveOutputTarget(ch, (_portName, port, outCh) => {
+            port.control(outCh, ctrl, val);
+        });
 
         return {
             event: 'cc',
             channel: ch + 1,
             note: ctrl,
             velocity: val,
+            targets,
             timestamp: Date.now()
         };
     }
 
     sendProgramChange(channel, program) {
-        if (!this.activeOutput) throw new Error('No hay puerto MIDI OUT abierto.');
+        if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
 
         const rawCh = parseInt(channel, 10);
         const rawPrg = parseInt(program, 10);
@@ -554,19 +1131,22 @@ class MidiRouter {
         const ch = Math.max(0, Math.min(15, rawCh));
         const prg = Math.max(0, Math.min(127, rawPrg));
 
-        this.activeOutput.program(ch, prg);
+        const targets = this._forEachActiveOutputTarget(ch, (_portName, port, outCh) => {
+            port.program(outCh, prg);
+        });
 
         return {
             event: 'program_change',
             channel: ch + 1,
             note: prg,
             velocity: 0,
+            targets,
             timestamp: Date.now()
         };
     }
 
     sendPitchBend(channel, value) {
-        if (!this.activeOutput) throw new Error('No hay puerto MIDI OUT abierto.');
+        if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
 
         const rawCh = parseInt(channel, 10);
         const rawPb = parseInt(value, 10);
@@ -577,63 +1157,110 @@ class MidiRouter {
         const ch = Math.max(0, Math.min(15, rawCh));
         const pb = Math.max(0, Math.min(16383, rawPb));
 
-        this.activeOutput.pitchBend(ch, pb);
+        const targets = this._forEachActiveOutputTarget(ch, (_portName, port, outCh) => {
+            port.pitchBend(outCh, pb);
+        });
 
         return {
             event: 'pitchbend',
             channel: ch + 1,
             note: pb,
             velocity: 0,
+            targets,
             timestamp: Date.now()
         };
     }
 
     sendRaw(msgBytes) {
-        if (!this.activeOutput) throw new Error('No hay puerto MIDI OUT abierto.');
-        this.activeOutput.send(msgBytes);
+        if (this.activeOutputs.size === 0) throw new Error('No hay puerto MIDI OUT abierto.');
+        if (!msgBytes || msgBytes.length === 0) {
+            throw new Error('Mensaje MIDI raw vacío.');
+        }
+
+        const sourceBytes = Array.from(msgBytes);
+        const statusByte = sourceBytes[0] & 0xFF;
+        const isChannelMsg = statusByte >= 0x80 && statusByte < 0xF0;
+        const requestedCh0 = isChannelMsg ? (statusByte & 0x0F) : 0;
+        const sentTargets = [];
+
+        for (const [portName, port] of this.activeOutputs.entries()) {
+            if (isChannelMsg) {
+                const outCh = this.resolveOutputChannel(portName, requestedCh0);
+                if (outCh === null) continue;
+                const outBytes = sourceBytes.slice();
+                outBytes[0] = (statusByte & 0xF0) | outCh;
+                port.send(outBytes);
+                sentTargets.push({ name: portName, channel: outCh + 1 });
+            } else {
+                port.send(sourceBytes.slice());
+                sentTargets.push({ name: portName, channel: null });
+            }
+        }
+
         return {
             event: 'raw',
-            bytes: msgBytes,
+            bytes: sourceBytes,
+            targets: sentTargets,
             timestamp: Date.now()
         };
     }
 
+    panicOutput(portName) {
+        const port = portName ? this.activeOutputs.get(portName) : null;
+        if (!port) {
+            if (portName) this.activeNotesByOutput.delete(portName);
+            return;
+        }
+        const portNotes = this.activeNotesByOutput.get(portName);
+        if (portNotes) {
+            for (const key of portNotes.keys()) {
+                const [ch, n] = key.split('_').map(Number);
+                try { port.noteOff(ch, n); } catch (_) {}
+            }
+            portNotes.clear();
+        }
+        for (let ch = 0; ch < 16; ch++) {
+            try {
+                port.allNotesOff(ch);
+                port.allSoundOff(ch);
+                port.resetAllControllers(ch);
+            } catch (_) {}
+        }
+    }
+
     async panic() {
-        if (!this.activeOutput) {
+        if (this.activeOutputs.size === 0) {
             this.activeNotes.clear();
+            this.activeNotesByOutput.clear();
             return;
         }
 
-        // 1. Apagar todas las notas registradas en memoria con salvaguarda Note-Off
-        for (const [key] of this.activeNotes) {
-            const [ch, n] = key.split('_').map(Number);
-            try {
-                this.activeOutput.noteOff(ch, n);
-            } catch (_) {}
+        for (const portName of this.activeOutputs.keys()) {
+            this.panicOutput(portName);
         }
         this.activeNotes.clear();
-
-        // 2. Enviar comandos MIDI CC 123 (All Notes Off) y CC 120 (All Sound Off) en los 16 canales
-        for (let ch = 0; ch < 16; ch++) {
-            try {
-                this.activeOutput.allNotesOff(ch);
-                this.activeOutput.allSoundOff(ch);
-                this.activeOutput.resetAllControllers(ch);
-            } catch (_) {}
-        }
     }
 
     close(skipPanic = false) {
         this.closeInput();
-        if (this.activeOutput) {
+        this._outGen++;
+        for (const [name, port] of Array.from(this.activeOutputs.entries())) {
             if (!skipPanic) {
-                try { this.panic(); } catch (_) {}
+                try { this.panicOutput(name); } catch (_) {}
             }
-            try { this.activeOutput.close(); } catch (_) {}
-            this.activeOutput = null;
-            this.activeOutputName = null;
+            try { port.close(); } catch (_) {}
         }
+        this.activeOutputs.clear();
+        this.activeNotesByOutput.clear();
+        this.outputChannels.clear();
+        this.activeNotes.clear();
     }
 }
+
+MidiRouter.normalizeChannelConfig = normalizeChannelConfig;
+MidiRouter.DEFAULT_CHANNEL_CONFIG = DEFAULT_CHANNEL_CONFIG;
+MidiRouter.parsePortSpec = parsePortSpec;
+MidiRouter.splitUnescapedCommas = splitUnescapedCommas;
+MidiRouter.collectPortSpecs = collectPortSpecs;
 
 module.exports = MidiRouter;

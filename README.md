@@ -32,9 +32,11 @@ Al tocar en vivo con interfaces táctiles o controladores experimentales (como t
 
 - **Bifurcación paralela determinista:** Despacho simultáneo a la capa MIDI del sistema operativo (`jzz` sobre WinMM/CoreMIDI/ALSA) y a sockets UDP OSC (`dgram`). En pruebas de estrés con 200 eventos concurrentes, la latencia media se mantiene en **~160 microsegundos** (pico máximo bajo 1.9 ms).
 - **Virtual Loopback Proxy (Fase 8):** Expone puertos virtuales (`midiControl Virtual IN` / `OUT` vía loopMIDI o puente software). Ableton o Reaper se conectan al proxy sin bloquear la interfaz física USB/DIN, permitiendo tocar el hardware analógico y grabar el MIDI en la pista del DAW a la vez.
+- **Ruteo multi-puerto IN/OUT y canal por dispositivo:** Permite habilitar múltiples entradas y salidas MIDI simultáneas desde la terminal (`start.js` / `bridge.js`), navegador y app Tauri v2, con selector independiente por puerto (`Todos ON` por defecto para pass-through completo, `Ch 1–16` para filtrar/reescribir canal por destino, o `Todos OFF` para silenciar sin cerrar el handle) y `panicOutput` aislado por puerto.
 - **Ruteo asimétrico y matriz anti-bucle (Fase 6):** Filtro direccional por aplicación. Permite que la app principal reciba y devuelva notas, mientras silencia el retorno de aplicaciones secundarias para evitar bucles.
 - **Motor Shift con StateCache (Fase 7):** Alterna capas de interpretación (Flash o Toggle) y vuelca el estado lumínico completo de 64 pads en **15 microsegundos**, muy por debajo del umbral perceptible en escenario (límite crítico: 2 ms).
-- **Modo Rendimiento (Bypass Zero-Overhead):** Silencia por completo la emisión de telemetría hacia el navegador durante pasajes de alta densidad polifónica, manteniendo el procesamiento de notas y OSC intacto.
+- **Modo Rendimiento (Bypass Zero-Overhead):** Silencia por completo la emisión de telemetría hacia el navegador durante pasajes de alta densidad polifónica, manteniendo el procesamiento de notas, el canal de control opt-in y OSC intacto.
+- **Puente `midi_control` opt-in:** Activable con `--control-channel=<1-16>` (desactivado por defecto) para emitir `Bank Select` (`CC 0` / `CC 32`) + `Program Change` y notas/pánico de ese canal hacia visualizadores/teclados web vía WebSocket (`type: "midi_control"`), aislándolo de OSC `/mnote`, proxy DAW y MIDI THRU.
 - **Rastreo de notas activas y pánico:** Mapa en memoria de cada par Note-On / Note-Off. El botón Panic corta todas las voces registradas y dispara mensajes CC 123 (All Notes Off) y CC 120 (All Sound Off) en los 16 canales MIDI en menos de 1 milisegundo.
 
 ---
@@ -119,6 +121,10 @@ npm run start:lan
 # Equivalente con token de sesión y origen o destino OSC adicional:
 node start.js --lan --ws-token=mi-secreto-de-show
 node start.js --lan --allow-origin=http://mi-host-personalizado:8000 --allow-osc-host=192.168.1.50
+# Múltiples entradas/salidas simultáneas con canal opcional (:all por defecto, :1-16 o :off):
+node start.js --in "Teclado:all" --in "Pad:10" --out "Synth A:1" --out "Microtonal:all"
+# Habilitar puente bidireccional opt-in midi_control en Canal 16 (por defecto desactivado = 0):
+node start.js --lan --control-channel=16
 ```
 Por seguridad, `npm start` enlaza por defecto únicamente en loopback (`127.0.0.1`) con validación estricta de `Origin` (anti-CSWSH), límite de frame WS (`maxPayload: 4096`), aislamiento por sesión multi-cliente y allowlist OSC local. Usa `npm run start:lan` (o `--lan`) cuando conectes un iPad o tablet externa en la red local o por cable USB: en modo `--lan` se aceptan automáticamente peticiones WebSocket desde los orígenes HTTP de esta computadora (sus interfaces Wi-Fi/USB IPv4 y nombre `.local` Bonjour en puertos locales como `:8000`, `:5500`, `:8080` o `:3000`, además de `--allow-origin`) y envíos UDP OSC hacia las IPs propias del host, manteniendo bloqueados orígenes web externos y destinos UDP externos no autorizados (recomendado junto con `--ws-token=<secreto>` o `WS_AUTH_TOKEN`).
 Abre la interfaz gráfica en navegador (`http://localhost:3000`) con vistas MIDI, OSC, Dual y Mapping Matrix.
@@ -128,7 +134,7 @@ Al correr en terminal interactiva, la consola expone comandos de teclado con mod
 - **`Alt + T`** (u `Option + T` en macOS): Imprime en consola la tabla de telemetría MIDI TUI en tiempo real.
 - **`Alt + O`** (u `Option + O` en macOS): Imprime en consola la tabla de telemetría OSC TUI en tiempo real.
 - **`Alt + B`** (u `Option + B` en macOS): Alterna el **Modo Bypass / Zero-Overhead** para silenciar la telemetría web y destinar el 100% de los ciclos al audio.
-- **`Alt + D`** (u `Option + D` en macOS): Abre el menú interactivo de consola (`in`, `out`, `osc`, `midi`, `panic`, `osc-target`, `ls`).
+- **`Alt + D`** (u `Option + D` en macOS): Abre el menú interactivo de consola (`in`, `in+`, `in-`, `in-ch`, `out`, `out+`, `out-`, `out-ch`, `osc`, `midi`, `panic`, `osc-target`, `ls`).
 - **`Ctrl + C`**: Cierre ordenado y apagado seguro de la estación.
 
 *(Nota: Se utiliza `Alt` en lugar de teclas individuales para que un roce accidental del teclado en el escenario nunca silencie un show. La app de escritorio Tauri v2 mediante `npm run tauri:dev` o `npm run tauri:build` se conecta a este motor local Node.js).*
@@ -136,8 +142,8 @@ Al correr en terminal interactiva, la consola expone comandos de teclado con mod
 #### Opción B: Modo Live Bridge (Enlace Transparente / Cero Interfaz)
 ```bash
 npm run bridge
-# O pasando argumentos personalizados:
-node bridge.js --out "USB2.0-MIDI" --osc-port 57120
+# O con múltiples entradas/salidas y canal opcional (:all por defecto, :1-16 o :off):
+node bridge.js --in "Teclado:all" --out "USB2.0-MIDI:1" --out "Synth B:all" --osc-port 57120
 ```
 Corre como un puente de escenario en segundo plano o consola:
 - Auto-detecta y enlaza hardware USB/DIN físico.
